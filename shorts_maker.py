@@ -1,10 +1,13 @@
 import json
+from contextlib import closing
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 import threading
+import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from urllib.error import HTTPError, URLError
@@ -79,7 +82,7 @@ def local_plan(script, seconds):
         ) from None
 
 
-def stock_candidates(query, key, frames):
+def pexels_candidates(query, key, frames):
     params = urlencode({"query": query, "orientation": "portrait", "per_page": 12})
     request = Request(f"https://api.pexels.com/v1/videos/search?{params}",
                       headers={"Authorization": key})
@@ -99,6 +102,55 @@ def stock_candidates(query, key, frames):
             best = min(files, key=lambda file: (
                 file["width"] < 720, abs(file["width"] - 1080)))
             yield video, best["link"]
+
+
+def pixabay_hits(query, key):
+    cache_dir = Path(os.getenv("LOCALAPPDATA") or tempfile.gettempdir()) / "ShortsMaker"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(cache_dir / "pixabay.sqlite3")) as db, db:
+        db.execute("CREATE TABLE IF NOT EXISTS searches (query TEXT PRIMARY KEY, "
+                   "expires REAL, hits TEXT)")
+        cached = db.execute("SELECT hits FROM searches WHERE query=? AND expires>?",
+                            (query, time.time())).fetchone()
+        if cached:
+            return json.loads(cached[0])
+        params = urlencode({"key": key, "q": query, "safesearch": "true", "per_page": 20})
+        try:
+            hits = get_json(Request(f"https://pixabay.com/api/videos/?{params}"))["hits"]
+        except HTTPError as error:
+            if error.code == 429:
+                raise RuntimeError("Pixabay 검색 한도에 도달했습니다. 잠시 후 다시 시도해 주세요.") from None
+            if error.code in {400, 401, 403}:
+                raise RuntimeError("Pixabay API 키와 계정의 API 접근 상태를 확인해 주세요.") from None
+            raise RuntimeError(f"Pixabay 검색 오류 ({error.code})") from None
+        except (URLError, TimeoutError):
+            raise RuntimeError("Pixabay에 접속할 수 없습니다. 인터넷 연결을 확인해 주세요.") from None
+        db.execute("DELETE FROM searches WHERE expires<=?", (time.time(),))
+        db.execute("INSERT OR REPLACE INTO searches VALUES (?, ?, ?)",
+                   (query, time.time() + 86400, json.dumps(hits)))
+        return hits
+
+
+def pixabay_candidates(query, key, frames):
+    candidates = []
+    for hit in pixabay_hits(query, key):
+        files = [file for file in hit["videos"].values()
+                 if file.get("width") and file.get("height") and file.get("url")
+                 and urlsplit(file["url"]).scheme == "https"
+                 and urlsplit(file["url"]).hostname == "cdn.pixabay.com"]
+        if files:
+            def rank(file):
+                width, height = file["width"], file["height"]
+                crop_width = min(width, height * 9 / 16)
+                return (width >= height, crop_width < 720, abs(crop_width - 1080))
+
+            best = min(files, key=rank)
+            video = {"id": hit["id"], "url": hit["pageURL"],
+                     "user": {"name": hit["user"]}}
+            candidates.append((best["width"] >= best["height"],
+                               hit["duration"] < frames / FPS, video, best["url"]))
+    candidates.sort(key=lambda item: item[:2])
+    return [(video, url) for _, _, video, url in candidates]
 
 
 def download(url, path):
@@ -132,7 +184,7 @@ def ffmpeg(executable, args, cwd):
         raise RuntimeError(f"영상 처리 오류\n{result.stderr[-1500:]}")
 
 
-def render(output, key, scenes, media, seconds, report):
+def render(output, key, scenes, media, seconds, report, provider="Pixabay"):
     executable = find_ffmpeg()
     output = output.resolve()
     temp_output = output.with_name(f".shorts-{uuid.uuid4().hex}.mp4")
@@ -151,7 +203,8 @@ def render(output, key, scenes, media, seconds, report):
                 if media:
                     source = Path(media[index]).resolve()
                 else:
-                    choices = list(stock_candidates(query, key, frames))
+                    search = pixabay_candidates if provider == "Pixabay" else pexels_candidates
+                    choices = list(search(query, key, frames))
                     if not choices:
                         raise RuntimeError(f"‘{query}’ 영상이 없습니다. 장면 검색어를 바꿔 주세요.")
                     choices.sort(key=lambda item: item[0]["id"] in used)
@@ -183,7 +236,7 @@ def render(output, key, scenes, media, seconds, report):
                                 "-c", "copy", "-movflags", "+faststart", str(temp_output)], work)
             if sources:
                 credit = output.with_suffix(".sources.txt")
-                credit.write_text("Videos provided by Pexels\n\n" + "\n".join(
+                credit.write_text(f"Videos provided by {provider}\n\n" + "\n".join(
                     f"{query} | {name} | {url}" for query, url, name in sources
                 ) + "\n", encoding="utf-8")
             os.replace(temp_output, output)
@@ -208,7 +261,12 @@ class App:
         ttk.Label(settings, text="영상 길이(초)").pack(side="left")
         self.seconds = tk.StringVar(value="45")
         ttk.Spinbox(settings, from_=5, to=59, width=5, textvariable=self.seconds).pack(side="left", padx=8)
-        ttk.Label(settings, text="Pexels API 키").pack(side="left", padx=(10, 4))
+        self.provider = tk.StringVar(value="Pixabay")
+        source = ttk.Combobox(settings, state="readonly", width=9,
+                              textvariable=self.provider, values=("Pixabay", "Pexels"))
+        source.pack(side="left")
+        source.bind("<<ComboboxSelected>>", self.source_changed)
+        ttk.Label(settings, text="API 키").pack(side="left", padx=(10, 4))
         self.key = ttk.Entry(settings, show="*")
         self.key.pack(side="left", fill="x", expand=True)
         ttk.Label(form, text="장면 JSON · 비워 두면 Ollama로 자동 구성").pack(anchor="w", pady=(14, 0))
@@ -221,7 +279,7 @@ class App:
         ttk.Button(actions, text="선택 지우기", command=self.clear_media).pack(side="left")
         self.go = ttk.Button(actions, text="MP4 만들기", command=self.start)
         self.go.pack(side="right")
-        self.media_label = ttk.Label(form, text="Pexels 영상 검색 모드")
+        self.media_label = ttk.Label(form, text="Pixabay 영상 검색 모드")
         self.media_label.pack(anchor="w", pady=(6, 0))
         self.status = ttk.Label(form, text="1080 × 1920 · 30 fps · 무음")
         self.status.pack(anchor="w", pady=(12, 0))
@@ -259,16 +317,22 @@ class App:
 
     def clear_media(self):
         self.media = ()
-        self.media_label.config(text="Pexels 영상 검색 모드")
+        self.media_label.config(text=f"{self.provider.get()} 영상 검색 모드")
+
+    def source_changed(self, _event):
+        self.key.delete(0, "end")
+        if not self.media:
+            self.clear_media()
 
     def start(self):
         try:
             script, seconds = self.inputs()
             media = self.media
+            provider = self.provider.get()
             key = self.key.get().strip()
             raw = self.plan.get("1.0", "end-1c").strip()
             if not media and (not key or not (script or raw)):
-                raise ValueError("Pexels API 키와 대본 또는 장면 JSON을 입력해 주세요.")
+                raise ValueError(f"{provider} API 키와 대본 또는 장면 JSON을 입력해 주세요.")
             if len(media) > seconds * 2:
                 raise ValueError("선택한 파일 수를 줄이거나 영상 길이를 늘려 주세요.")
             scenes = read_plan(raw, seconds) if raw and not media else []
@@ -290,7 +354,7 @@ class App:
                 if not media and not chosen:
                     report("Ollama에서 장면 구성 중")
                     chosen = read_plan(local_plan(script, seconds), seconds)
-                render(Path(path), key, chosen, media, seconds, report)
+                render(Path(path), key, chosen, media, seconds, report, provider)
             except Exception as error:
                 report("제작 중 오류가 발생했습니다.")
                 self.root.after(0, messagebox.showerror, "제작 오류", str(error))
