@@ -104,7 +104,9 @@ def pexels_candidates(query, key, frames):
             yield video, best["link"]
 
 
-def pixabay_hits(query, key):
+def pixabay_hits(query, key, *, check_connection=False):
+    if not key or any(char.isspace() for char in key) or "://" in key or "key=" in key:
+        raise ValueError("Pixabay API 키 값만 붙여 넣어 주세요.")
     cache_dir = Path(os.getenv("LOCALAPPDATA") or tempfile.gettempdir()) / "ShortsMaker"
     cache_dir.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(cache_dir / "pixabay.sqlite3")) as db, db:
@@ -112,17 +114,32 @@ def pixabay_hits(query, key):
                    "expires REAL, hits TEXT)")
         cached = db.execute("SELECT hits FROM searches WHERE query=? AND expires>?",
                             (query, time.time())).fetchone()
-        if cached:
+        if cached and not check_connection:
             return json.loads(cached[0])
         params = urlencode({"key": key, "q": query, "safesearch": "true", "per_page": 20})
         try:
-            hits = get_json(Request(f"https://pixabay.com/api/videos/?{params}"))["hits"]
+            request = Request(f"https://pixabay.com/api/videos/?{params}", headers={
+                "Accept": "application/json", "User-Agent": "ShortsMaker/1.0",
+            })
+            hits = get_json(request)["hits"]
         except HTTPError as error:
+            with error:
+                body = error.read(4096).decode("utf-8", errors="replace").lower()
             if error.code == 429:
-                raise RuntimeError("Pixabay 검색 한도에 도달했습니다. 잠시 후 다시 시도해 주세요.") from None
-            if error.code in {400, 401, 403}:
-                raise RuntimeError("Pixabay API 키와 계정의 API 접근 상태를 확인해 주세요.") from None
-            raise RuntimeError(f"Pixabay 검색 오류 ({error.code})") from None
+                reason = "검색 한도에 도달했습니다. 잠시 후 다시 시도해 주세요."
+            elif error.headers.get("cf-mitigated") == "challenge":
+                reason = "Pixabay의 웹 보안 확인이 앱의 요청을 차단했습니다."
+            elif "invalid api key" in body or "invalid or missing api key" in body or error.code == 401:
+                reason = "API 키 인증에 실패했습니다. Pixabay에 로그인해 표시된 키를 다시 복사해 주세요."
+            elif error.code == 403:
+                reason = "서버가 앱의 접근을 거부했습니다. 키가 틀렸는지는 이 응답만으로 확인할 수 없습니다."
+            elif error.code == 400:
+                reason = "서버가 검색 요청을 거부했습니다. 연결 확인으로 키와 검색 문제를 구분해 주세요."
+            else:
+                reason = "검색 요청을 처리하지 못했습니다."
+            raise RuntimeError(f"Pixabay HTTP {error.code}\n{reason}") from None
+        except (ValueError, KeyError, TypeError):
+            raise RuntimeError("Pixabay에서 예상한 검색 응답을 받지 못했습니다.") from None
         except (URLError, TimeoutError):
             raise RuntimeError("Pixabay에 접속할 수 없습니다. 인터넷 연결을 확인해 주세요.") from None
         db.execute("DELETE FROM searches WHERE expires<=?", (time.time(),))
@@ -269,6 +286,8 @@ class App:
         ttk.Label(settings, text="API 키").pack(side="left", padx=(10, 4))
         self.key = ttk.Entry(settings, show="*")
         self.key.pack(side="left", fill="x", expand=True)
+        self.check = ttk.Button(settings, text="연결 확인", command=self.check_connection)
+        self.check.pack(side="left", padx=(8, 0))
         ttk.Label(form, text="장면 JSON · 비워 두면 Ollama로 자동 구성").pack(anchor="w", pady=(14, 0))
         self.plan = tk.Text(form, height=7, wrap="word", undo=True)
         self.plan.pack(fill="both", expand=True, pady=(4, 8))
@@ -330,6 +349,30 @@ class App:
         self.key.delete(0, "end")
         if not self.media:
             self.clear_media()
+
+    def check_connection(self):
+        key = self.key.get().strip()
+        provider = self.provider.get()
+        if not key:
+            messagebox.showerror("연결 확인", f"{provider} API 키를 먼저 입력해 주세요.")
+            return
+        self.check.config(state="disabled")
+
+        def worker():
+            try:
+                if provider == "Pixabay":
+                    pixabay_hits("nature", key, check_connection=True)
+                else:
+                    list(pexels_candidates("nature", key, FPS))
+            except Exception as error:
+                self.root.after(0, messagebox.showerror, "연결 확인 실패", str(error))
+            else:
+                self.root.after(0, messagebox.showinfo, "연결 확인 완료",
+                                f"{provider} 영상 검색 API에 연결했습니다.")
+            finally:
+                self.root.after(0, self.check.config, {"state": "normal"})
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def start(self):
         try:
