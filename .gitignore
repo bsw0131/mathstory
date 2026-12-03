@@ -1,0 +1,5 @@
+.runtime/
+__pycache__/
+*.mp4
+*.sources.txt
+.env
