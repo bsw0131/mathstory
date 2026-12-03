@@ -1,5 +1,6 @@
 import json
 from contextlib import closing
+from http.client import IncompleteRead
 import os
 from pathlib import Path
 import shutil
@@ -11,12 +12,13 @@ import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import urlencode, urlsplit, urlunsplit
 from urllib.request import Request, urlopen
 import uuid
 
 
 FPS = 30
+MAX_CLIP_BYTES = 180 * 1024 * 1024
 OLLAMA_MODEL = "qwen3:4b"
 PLAN_INSTRUCTIONS = (
     "Create a visual shot list for this Korean YouTube Shorts script. "
@@ -154,16 +156,19 @@ def pixabay_candidates(query, key, frames):
         files = [file for file in hit["videos"].values()
                  if file.get("width") and file.get("height") and file.get("url")
                  and urlsplit(file["url"]).scheme == "https"
-                 and urlsplit(file["url"]).hostname == "cdn.pixabay.com"]
+                 and urlsplit(file["url"]).hostname == "cdn.pixabay.com"
+                 and (file.get("size") or 0) <= MAX_CLIP_BYTES]
         if files:
             def rank(file):
                 width, height = file["width"], file["height"]
                 crop_width = min(width, height * 9 / 16)
                 return (width >= height, crop_width < 720, abs(crop_width - 1080))
 
-            best = min(files, key=rank)
+            ordered = sorted(files, key=rank)
+            best = ordered[0]
             video = {"id": hit["id"], "url": hit["pageURL"],
-                     "user": {"name": hit["user"]}}
+                     "user": {"name": hit["user"]},
+                     "alternate_urls": list(dict.fromkeys(file["url"] for file in ordered[1:]))}
             candidates.append((best["width"] >= best["height"],
                                hit["duration"] < frames / FPS, video, best["url"]))
     candidates.sort(key=lambda item: item[:2])
@@ -171,13 +176,49 @@ def pixabay_candidates(query, key, frames):
 
 
 def download(url, path):
-    with urlopen(url, timeout=30) as response, path.open("wb") as file:
+    parts = urlsplit(url)
+    if parts.hostname == "cdn.pixabay.com" and not parts.query:
+        url = urlunsplit(parts._replace(query="download=1"))
+    request = Request(url, headers={"User-Agent": "ShortsMaker/1.0",
+                                    "Accept": "video/mp4,application/octet-stream;q=0.9"})
+    with urlopen(request, timeout=20) as response:
+        if response.headers.get_content_type() in {"text/html", "application/json"}:
+            raise OSError("영상 파일 대신 웹페이지나 오류 응답을 받았습니다.")
         size = 0
-        while chunk := response.read(1024 * 1024):
-            size += len(chunk)
-            if size > 180 * 1024 * 1024:
-                raise OSError("클립 다운로드 크기 제한을 초과했습니다.")
-            file.write(chunk)
+        try:
+            length = int(response.headers.get("Content-Length", 0))
+        except ValueError:
+            length = 0
+        if length > MAX_CLIP_BYTES:
+            raise OSError("영상 파일이 다운로드 크기 제한을 초과했습니다.")
+        with path.open("wb") as file:
+            while chunk := response.read(1024 * 1024):
+                size += len(chunk)
+                if size > MAX_CLIP_BYTES:
+                    raise OSError("영상 파일이 다운로드 크기 제한을 초과했습니다.")
+                file.write(chunk)
+        if not size or (length and size != length):
+            raise OSError("영상 파일을 끝까지 받지 못했습니다.")
+
+
+def download_stock(choices, path, provider, query):
+    errors = []
+    for video, url in choices[:5]:
+        for variant in dict.fromkeys([url, *video.get("alternate_urls", [])[:2]]):
+            try:
+                download(variant, path)
+                return video
+            except HTTPError as error:
+                error.close()
+                errors.append(f"HTTP {error.code}")
+                if error.code == 429:
+                    raise RuntimeError(f"{provider} 영상 서버가 다운로드 요청을 제한했습니다 (HTTP 429).") from None
+            except (URLError, TimeoutError, IncompleteRead):
+                errors.append("네트워크 연결 실패 또는 시간 초과")
+            except OSError as error:
+                errors.append(error.strerror or str(error))
+    reasons = ", ".join(dict.fromkeys(errors))
+    raise RuntimeError(f"‘{query}’ 영상을 내려받지 못했습니다.\n{provider} 다운로드 오류 · {reasons}")
 
 
 def find_ffmpeg():
@@ -226,14 +267,7 @@ def render(output, key, scenes, media, seconds, report, provider="Pixabay"):
                         raise RuntimeError(f"‘{query}’ 영상이 없습니다. 장면 검색어를 바꿔 주세요.")
                     choices.sort(key=lambda item: item[0]["id"] in used)
                     source = work / "source.mp4"
-                    for video, url in choices[:4]:
-                        try:
-                            download(url, source)
-                            break
-                        except (OSError, TimeoutError):
-                            continue
-                    else:
-                        raise RuntimeError(f"‘{query}’ 영상을 내려받지 못했습니다.")
+                    video = download_stock(choices, source, provider, query)
                     used.add(video["id"])
                     sources.append((query, video.get("url", ""), video.get("user", {}).get("name", "")))
                 still = source.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"}
