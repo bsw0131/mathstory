@@ -305,6 +305,13 @@ class App:
         self.root.clipboard_clear()
         self.root.clipboard_append(prompt_for(script, seconds))
         self.status.config(text="ChatGPT에 붙여 넣고 받은 JSON을 장면 JSON 칸에 넣어 주세요.")
+        messagebox.showinfo(
+            "ChatGPT 요청 복사 완료",
+            "요청을 클립보드에 복사했습니다.\n\n"
+            "1. ChatGPT 입력창에 Ctrl+V로 붙여 넣고 전송하세요.\n"
+            "2. 응답으로 받은 JSON을 이 앱의 장면 JSON 칸에 붙여 넣으세요.",
+            parent=self.root,
+        )
 
     def choose_media(self):
         selected = filedialog.askopenfilenames(filetypes=[
