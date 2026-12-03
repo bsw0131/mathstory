@@ -3,6 +3,7 @@ from contextlib import closing
 from http.client import IncompleteRead
 import os
 from pathlib import Path
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -20,6 +21,25 @@ import uuid
 FPS = 30
 MAX_CLIP_BYTES = 180 * 1024 * 1024
 OLLAMA_MODEL = "qwen3:4b"
+APP_DATA = Path(os.getenv("LOCALAPPDATA") or tempfile.gettempdir()) / "ShortsMaker"
+VISUAL_KEYWORDS = (
+    (("비밀번호", "password"), "typing on laptop"),
+    (("개인정보", "인터넷", "internet"), "internet security"),
+    (("소수", "소인수", "곱", "수학", "계산"), "math on paper"),
+    (("공개키", "비밀키", "복호화", "잠금"), "digital lock"),
+    (("암호", "rsa", "보안"), "cyber security"),
+    (("디지털", "데이터", "서버"), "data center"),
+    (("산책", "걷기", "걷는"), "walking in park"),
+    (("운동", "헬스", "러닝", "달리기"), "fitness training"),
+    (("커피", "카페", "원두"), "brewing coffee"),
+    (("요리", "음식", "레시피", "주방"), "cooking in kitchen"),
+    (("학교", "학생", "공부"), "student studying"),
+    (("바다", "해변", "파도"), "ocean waves"),
+    (("산", "숲", "나무"), "forest landscape"),
+    (("여행", "기차", "공항"), "travel journey"),
+    (("고양이", "반려묘"), "cat"),
+    (("강아지", "반려견"), "dog"),
+)
 PLAN_INSTRUCTIONS = (
     "Create a visual shot list for this Korean YouTube Shorts script. "
     "Return only a JSON object with a scenes array. Each item has query (short English "
@@ -32,6 +52,41 @@ PLAN_INSTRUCTIONS = (
 
 def prompt_for(script, seconds):
     return f"{PLAN_INSTRUCTIONS}\nTotal: {seconds} seconds.\nScript:\n{script}"
+
+
+def automatic_plan(script, seconds):
+    lines = [line.strip() for line in re.split(r"\n+|(?<=[.!?。])\s+", script)
+             if line.strip()]
+    if not lines:
+        raise ValueError("대본을 먼저 입력해 주세요.")
+    count = min(len(lines), max(1, min(10, round(seconds / 7))))
+    scenes = []
+    seen = set()
+    for index in range(count):
+        start = index * len(lines) // count
+        stop = (index + 1) * len(lines) // count
+        passage = " ".join(lines[start:stop])
+        text = passage.lower()
+        possible = []
+        for keywords, query in VISUAL_KEYWORDS:
+            score = sum(text.count(keyword) for keyword in keywords)
+            if score:
+                possible.append((query, score))
+        if possible:
+            query = max(possible, key=lambda item: (item[0] not in seen, item[1]))[0]
+        else:
+            words = re.findall(r"[가-힣A-Za-z0-9]{2,}", passage)
+            terms = [re.sub(r"(에서는|이라는|으로|에서|에게|이다|입니다|하는|은|는|을|를|이|가)$", "", word)
+                     for word in words]
+            usable = [word for word in terms if len(word) >= 2
+                      and word not in {"여러분", "있습니다", "그리고", "하지만", "오늘", "이렇게"}]
+            query = next((word for word in usable if word not in seen), "")
+            query = (query or (usable[0] if usable else "abstract background"))[:100]
+        seen.add(query)
+        scenes.append({"query": query, "seconds": max(1, len(passage))})
+    timed = read_plan(json.dumps({"scenes": scenes}), seconds)
+    return json.dumps({"scenes": [{"query": query, "seconds": round(frames / FPS, 3)}
+                                   for query, frames in timed]}, indent=2, ensure_ascii=False)
 
 
 def read_plan(raw, seconds):
@@ -109,7 +164,7 @@ def pexels_candidates(query, key, frames):
 def pixabay_hits(query, key, *, check_connection=False):
     if not key or any(char.isspace() for char in key) or "://" in key or "key=" in key:
         raise ValueError("Pixabay API 키 값만 붙여 넣어 주세요.")
-    cache_dir = Path(os.getenv("LOCALAPPDATA") or tempfile.gettempdir()) / "ShortsMaker"
+    cache_dir = APP_DATA
     cache_dir.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(cache_dir / "pixabay.sqlite3")) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS searches (query TEXT PRIMARY KEY, "
@@ -118,7 +173,8 @@ def pixabay_hits(query, key, *, check_connection=False):
                             (query, time.time())).fetchone()
         if cached and not check_connection:
             return json.loads(cached[0])
-        params = urlencode({"key": key, "q": query, "safesearch": "true", "per_page": 20})
+        lang = "ko" if re.search(r"[가-힣]", query) else "en"
+        params = urlencode({"key": key, "q": query, "lang": lang, "safesearch": "true", "per_page": 20})
         try:
             request = Request(f"https://pixabay.com/api/videos/?{params}", headers={
                 "Accept": "application/json", "User-Agent": "ShortsMaker/1.0",
@@ -303,6 +359,8 @@ class App:
     def __init__(self, root):
         self.root = root
         self.media = ()
+        self.pending_plan = None
+        self.draft = APP_DATA / "draft.json"
         root.title("쇼츠 영상 만들기")
         root.geometry("740x720")
         root.minsize(610, 590)
@@ -326,12 +384,13 @@ class App:
         self.key.pack(side="left", fill="x", expand=True)
         self.check = ttk.Button(settings, text="연결 확인", command=self.check_connection)
         self.check.pack(side="left", padx=(8, 0))
-        ttk.Label(form, text="장면 JSON · 비워 두면 Ollama로 자동 구성").pack(anchor="w", pady=(14, 0))
+        ttk.Label(form, text="장면 계획 · 대본을 입력하면 자동 작성됩니다").pack(anchor="w", pady=(14, 0))
         self.plan = tk.Text(form, height=7, wrap="word", undo=True)
         self.plan.pack(fill="both", expand=True, pady=(4, 8))
         actions = ttk.Frame(form)
         actions.pack(fill="x")
         ttk.Button(actions, text="ChatGPT용 요청 복사", command=self.copy_prompt).pack(side="left")
+        ttk.Button(actions, text="Ollama로 구성", command=self.plan_with_ollama).pack(side="left", padx=(6, 0))
         ttk.Button(actions, text="내 영상·사진 선택", command=self.choose_media).pack(side="left", padx=6)
         ttk.Button(actions, text="선택 지우기", command=self.clear_media).pack(side="left")
         self.go = ttk.Button(actions, text="MP4 만들기", command=self.start)
@@ -340,6 +399,89 @@ class App:
         self.media_label.pack(anchor="w", pady=(6, 0))
         self.status = ttk.Label(form, text="1080 × 1920 · 30 fps · 무음")
         self.status.pack(anchor="w", pady=(12, 0))
+        self.restore_draft()
+        self.script.edit_modified(False)
+        self.script.bind("<<Modified>>", self.script_changed)
+        self.root.protocol("WM_DELETE_WINDOW", self.close)
+
+    def restore_draft(self):
+        try:
+            saved = json.loads(self.draft.read_text(encoding="utf-8"))
+            self.script.insert("1.0", saved["script"])
+            self.seconds.set(saved["seconds"])
+            self.update_plan()
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+
+    def save_draft(self):
+        try:
+            script, seconds = self.inputs()
+            self.draft.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(dir=self.draft.parent, mode="w", encoding="utf-8",
+                                             delete=False) as file:
+                pending = Path(file.name)
+                json.dump({"script": script, "seconds": seconds}, file, ensure_ascii=False)
+            try:
+                os.replace(pending, self.draft)
+            finally:
+                pending.unlink(missing_ok=True)
+        except (OSError, ValueError):
+            pass
+
+    def close(self):
+        self.save_draft()
+        self.root.destroy()
+
+    def script_changed(self, _event):
+        if not self.script.edit_modified():
+            return
+        self.script.edit_modified(False)
+        if self.pending_plan is not None:
+            self.root.after_cancel(self.pending_plan)
+        self.pending_plan = self.root.after(500, self.update_plan)
+
+    def set_plan(self, text):
+        self.plan.delete("1.0", "end")
+        self.plan.insert("1.0", text)
+
+    def update_plan(self):
+        if self.pending_plan is not None:
+            self.root.after_cancel(self.pending_plan)
+            self.pending_plan = None
+        try:
+            script, seconds = self.inputs()
+        except ValueError:
+            return
+        self.set_plan(automatic_plan(script, seconds) if script else "")
+        self.save_draft()
+        if script:
+            self.status.config(text="대본에서 장면 계획을 만들었습니다.")
+
+    def plan_with_ollama(self):
+        try:
+            script, seconds = self.inputs()
+            if not script:
+                raise ValueError("대본을 먼저 입력해 주세요.")
+        except ValueError as error:
+            messagebox.showerror("입력 확인", str(error))
+            return
+        self.status.config(text="Ollama에서 장면 구성 중")
+
+        def apply_plan(text):
+            if self.script.get("1.0", "end-1c").strip() == script:
+                self.set_plan(text)
+                self.status.config(text="Ollama 장면 계획을 적용했습니다.")
+
+        def worker():
+            try:
+                text = local_plan(script, seconds)
+                read_plan(text, seconds)
+            except (RuntimeError, ValueError) as error:
+                self.root.after(0, messagebox.showerror, "Ollama 장면 구성", str(error))
+            else:
+                self.root.after(0, apply_plan, text)
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def inputs(self):
         script = self.script.get("1.0", "end-1c").strip()
@@ -415,6 +557,8 @@ class App:
     def start(self):
         try:
             script, seconds = self.inputs()
+            if self.pending_plan is not None:
+                self.update_plan()
             media = self.media
             provider = self.provider.get()
             key = self.key.get().strip()
@@ -423,7 +567,8 @@ class App:
                 raise ValueError(f"{provider} API 키와 대본 또는 장면 JSON을 입력해 주세요.")
             if len(media) > seconds * 2:
                 raise ValueError("선택한 파일 수를 줄이거나 영상 길이를 늘려 주세요.")
-            scenes = read_plan(raw, seconds) if raw and not media else []
+            scenes = [] if media else read_plan(raw or automatic_plan(script, seconds), seconds)
+            self.save_draft()
         except ValueError as error:
             messagebox.showerror("입력 확인", str(error))
             return
@@ -438,11 +583,7 @@ class App:
 
         def worker():
             try:
-                chosen = scenes
-                if not media and not chosen:
-                    report("Ollama에서 장면 구성 중")
-                    chosen = read_plan(local_plan(script, seconds), seconds)
-                render(Path(path), key, chosen, media, seconds, report, provider)
+                render(Path(path), key, scenes, media, seconds, report, provider)
             except Exception as error:
                 report("제작 중 오류가 발생했습니다.")
                 self.root.after(0, messagebox.showerror, "제작 오류", str(error))
