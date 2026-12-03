@@ -252,7 +252,11 @@ def render(output, key, scenes, media, seconds, report, provider="Pixabay"):
         count = min(len(media), seconds * 2)
         scenes = [("", ((index + 1) * seconds * FPS // count)
                    - (index * seconds * FPS // count)) for index in range(count)]
-    with tempfile.TemporaryDirectory(prefix="shorts-") as temp:
+    try:
+        workspace = tempfile.TemporaryDirectory(prefix=".shorts-work-", dir=output.parent)
+    except PermissionError:
+        raise RuntimeError("선택한 저장 폴더에 쓸 수 없습니다. 문서 폴더 안의 다른 위치를 선택해 주세요.") from None
+    with workspace as temp:
         work = Path(temp)
         try:
             concat = []
@@ -278,12 +282,12 @@ def render(output, key, scenes, media, seconds, report, provider="Pixabay"):
                     "-vf", "scale=1080:1920:force_original_aspect_ratio=increase:force_divisible_by=2,"
                     "crop=1080:1920,setsar=1,fps=30,format=yuv420p",
                     "-frames:v", str(frames), "-c:v", "libx264", "-preset", "veryfast",
-                    "-crf", "22", segment,
+                    "-crf", "22", str(work / segment),
                 ], work)
                 concat.append(f"file '{segment}'")
             (work / "join.txt").write_text("\n".join(concat) + "\n", encoding="utf-8")
             report("MP4 저장 중")
-            ffmpeg(executable, ["-f", "concat", "-safe", "1", "-i", "join.txt",
+            ffmpeg(executable, ["-f", "concat", "-safe", "1", "-i", str(work / "join.txt"),
                                 "-c", "copy", "-movflags", "+faststart", str(temp_output)], work)
             if sources:
                 credit = output.with_suffix(".sources.txt")
