@@ -72,9 +72,7 @@ def scene_texts(script, count):
     if not lines:
         return [""] * count
     if len(lines) < count:
-        words = " ".join(lines).split()
-        if len(words) >= count:
-            lines = words
+        return lines + [""] * (count - len(lines))
     return [" ".join(lines[index * len(lines) // count:(index + 1) * len(lines) // count])
             for index in range(count)]
 
@@ -181,24 +179,63 @@ def caption_width(text):
     return round(units * CAPTION_FONT_SIZE)
 
 
-def readable_caption_lines(text):
+def phrase_boundary(word):
+    return bool(re.search(r"[,，;；:]$|(?:하면|라면|지만|는데|고서|어서|해서|이며|하면서|때문에)$", word))
+
+
+def caption_layout(words):
+    full = " ".join(words)
+    if len(words) == 1 or caption_width(full) <= CAPTION_MAX_WIDTH:
+        lines = [full]
+    else:
+        rows = [(" ".join(words[:i]), " ".join(words[i:])) for i in range(1, len(words))]
+        lines = min(rows, key=lambda pair: (
+            max(map(caption_width, pair)) + (30 if not phrase_boundary(pair[0].split()[-1]) else 0),
+            abs(caption_width(pair[0]) - caption_width(pair[1])),
+        ))
+    width = max(1, max(map(caption_width, lines)))
+    size = min(CAPTION_FONT_SIZE, CAPTION_MAX_WIDTH * CAPTION_FONT_SIZE // width)
+    return lines, max(1, size)
+
+
+def subtitle_cues(text):
+    cues = []
+    for sentence in script_lines(text):
+        words = sentence.split()
+        while words:
+            if len(words) == 1 or caption_width(" ".join(words)) <= 2 * CAPTION_MAX_WIDTH * CAPTION_FONT_SIZE / 59:
+                full = caption_layout(words)
+                if full[1] >= 59 or len(words) == 1:
+                    cues.append(full)
+                    break
+            candidates = []
+            for end in range(1, len(words)):
+                layout = caption_layout(words[:end])
+                if layout[1] < 63 and end > 1:
+                    break
+                candidates.append((end, layout))
+            best_end = candidates[-1][0]
+            end, layout = max(candidates, key=lambda item: (
+                item[0] >= max(2, best_end - 2) and phrase_boundary(words[item[0] - 1]),
+                len(words) - item[0] != 1, item[0],
+            ))
+            cues.append(layout)
+            words = words[end:]
+    return cues
+
+
+def wrap_complete_sentence(sentence):
     lines = []
-    line = ""
-    for word in text.split():
-        candidate = f"{line} {word}" if line else word
-        if caption_width(candidate) <= CAPTION_MAX_WIDTH:
-            line = candidate
-            continue
-        if line:
-            lines.append(line)
-        line = ""
-        for char in word:
-            if caption_width(line + char) > CAPTION_MAX_WIDTH:
-                lines.append(line)
-                line = ""
-            line += char
-    if line:
-        lines.append(line)
+    current = ""
+    for word in sentence.split():
+        joined = f"{current} {word}" if current else word
+        if current and caption_width(joined) > CAPTION_MAX_WIDTH:
+            lines.append(current)
+            current = word
+        else:
+            current = joined
+    if current:
+        lines.append(current)
     return lines
 
 
@@ -278,30 +315,30 @@ def write_headline(path, title, frames, *, media):
 
 
 def write_subtitles(path, passage, frames):
-    cues = []
-    for sentence in script_lines(passage):
-        lines = readable_caption_lines(sentence)
-        cues.extend(lines[index:index + 2] for index in range(0, len(lines), 2))
-    weights = [sum(caption_width(line) for line in cue) for cue in cues]
+    cues = subtitle_cues(passage)
+    if len(cues) > frames:
+        raise ValueError("이 장면에 자막을 모두 표시하기에는 시간이 너무 짧습니다. 영상 길이를 늘려 주세요.")
+    weights = [sum(caption_width(line) for line in cue) for cue, _ in cues]
     total = sum(weights)
     minimum = min(round(1.15 * FPS), frames // max(1, len(cues)))
     variable = frames - minimum * len(cues)
     events = []
     start = 0
-    for index, cue in enumerate(cues):
+    for index, (cue, size) in enumerate(cues):
         end = minimum * (index + 1) + round(variable * sum(weights[:index + 1]) / max(1, total))
         if end > start:
             timing = f"{subtitle_time(start)},{subtitle_time(end)},Caption,,0,0,0,,"
-            half_width = round(max(caption_width(line) for line in cue) / 2) + 22
-            half_height = round((len(cue) - 1) * CAPTION_LINE_HEIGHT / 2) + 57
+            half_width = round(max(caption_width(line) for line in cue) * size / CAPTION_FONT_SIZE / 2) + 22
+            line_height = round(CAPTION_LINE_HEIGHT * size / CAPTION_FONT_SIZE)
+            half_height = round((len(cue) - 1) * line_height / 2 + size * 0.60) + 11
             left, right = 540 - half_width, 540 + half_width
             top, bottom = CAPTION_CENTER - half_height, CAPTION_CENTER + half_height
             box = f"m {left} {top} l {right} {top} {right} {bottom} {left} {bottom}"
             events.append(f"Dialogue: 0,{timing}" +
                           r"{\an7\pos(0,0)\p1\bord0\shad0\c&H000000&}" + box)
             for row, line in enumerate(cue):
-                y = CAPTION_CENTER + round((row - (len(cue) - 1) / 2) * CAPTION_LINE_HEIGHT)
-                tags = fr"{{\an5\pos(540,{y})\fs{CAPTION_FONT_SIZE}\bord0\shad0\c&HFFFFFF&}}"
+                y = CAPTION_CENTER + round((row - (len(cue) - 1) / 2) * line_height)
+                tags = fr"{{\an5\pos(540,{y})\fs{size}\bord0\shad0\c&HFFFFFF&}}"
                 events.append(f"Dialogue: 1,{timing}" + tags + ass_text(line))
         start = end
     path.write_text(SUBTITLE_STYLES + "\n".join(events) + "\n", encoding="utf-8")
@@ -315,6 +352,9 @@ def explanation_card(text, context=""):
         if re.search(r"확인|계산|검증|조건을 만족", text):
             return "영점의 계산 검증", ["Re(s) = 1/2", "계산으로 확인한 영점은", "이 직선 위에 있습니다"], "riemann"
         return "리만 가설의 임계선", ["Re(s) = 1/2", "자명하지 않은 영점은", "이 직선 위에 있다는 가설"], "riemann"
+    factor = re.search(r"(?<!\d)(\d{1,8})(?:이라는|라는)\s*숫자", text)
+    if factor and re.search(r"두\s*소수|소인수", text) and re.search(r"찾|나누|분해", text):
+        return "곱에서 두 소수 찾기", [f"{factor[1]} = ? × ?"]
     graph = re.search(r"\by\s*=\s*((?:sin\s*\(x\)|cos\s*\(x\)|[0-9xX.\s+\-−*^²]+))", text, re.IGNORECASE)
     if graph:
         formula = graph[1].strip().rstrip(".").lower().replace("²", "^2").replace("−", "-")
@@ -384,7 +424,7 @@ def function_model(formula):
 
 
 def fallback_card(passage, query, context):
-    text = re.sub(r"^(?:하지만|놀랍게도|그런데|여러분|예를 들어|지금까지)\s*[,，]?\s*", "", passage)
+    text = passage.strip()
     for pattern, title in (
         (r"영점.*(?:검증|확인)|(?:검증|확인).*영점", "영점의 계산 검증"),
         (r"소수.*분포", "소수의 분포"),
@@ -395,9 +435,25 @@ def fallback_card(passage, query, context):
         if re.search(pattern, text):
             break
     else:
-        words = re.findall(r"[가-힣A-Za-z0-9]+", text or query)
-        title = " ".join(words[:3])[:18].rstrip()
-    return title or query, caption_lines(text, 16)[:3] or [query]
+        if re.search(r"\bRSA\b", context, re.IGNORECASE):
+            title = "RSA 암호의 원리"
+        elif "리만" in context:
+            title = "리만 가설"
+        else:
+            title = ""
+    sentences = script_lines(text)
+    lines = []
+    for sentence in sentences:
+        wrapped = wrap_complete_sentence(sentence)
+        if len(wrapped) <= 4 and all(caption_width(line) <= 1.3 * CAPTION_MAX_WIDTH for line in wrapped):
+            lines = wrapped
+            break
+    if not lines and sentences:
+        # Long narration is still presented in the subtitle track, without a cut-off duplicate.
+        title = title or ("질문" if "?" in sentences[0] else query)
+    if not lines and not title:
+        title = query
+    return title, lines
 
 
 def polygon(points):
@@ -494,18 +550,21 @@ def write_card(path, card, frames, motion):
     after_title = window // 5
     reveal_mark = window * 3 // 5
     formula = lines[0] if variant == "riemann" else (
-        " ".join(lines) if title.endswith("예시") and "=" in " ".join(lines) else None)
+        " ".join(lines) if (title.endswith("예시") or title == "곱에서 두 소수 찾기")
+        and "=" in " ".join(lines) else None)
     compact = not variant and not formula and title != "소수란?"
     if compact:
-        headline_y = 666 - (len(lines) - 1) * 25
+        headline_y = (850 if not lines else 666 - (len(lines) - 1) * 25)
         width = min(916, max(448, max(caption_width(value) for value in [title, *lines]) + 106))
         left, right = 522 - width // 2, 522 + width // 2
-        top, bottom = headline_y - 96, 845 + (len(lines) - 1) * 58 + 90
+        top = headline_y - 96 if title else 845 - (len(lines) - 1) * 58 - 90
+        bottom = headline_y + 96 if not lines else 845 + (len(lines) - 1) * 58 + 90
         draw(rectangle(left, top, right, bottom), "211C18")
         draw(rectangle(left, top, left + 6, bottom), WARM_ORANGE)
     else:
         headline_y = 525
-    text(headline_y, 72 if compact else 67, title)
+    if title:
+        text(headline_y, 72 if compact else 67, title)
 
     def icon(kind, center_x=522, center_y=621):
         shapes = {
