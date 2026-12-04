@@ -39,7 +39,7 @@ VISUAL_KEYWORDS = (
     (("요리", "음식", "레시피", "주방"), "cooking in kitchen"),
     (("학교", "학생", "공부"), "student studying"),
     (("바다", "해변", "파도"), "ocean waves"),
-    (("산", "숲", "나무"), "forest landscape"),
+    (("등산", "산길", "산맥", "숲", "나무"), "forest landscape"),
     (("여행", "기차", "공항"), "travel journey"),
     (("고양이", "반려묘"), "cat"),
     (("강아지", "반려견"), "dog"),
@@ -106,8 +106,6 @@ def automatic_plan(script, seconds):
                                    for query, frames in timed]}, indent=2, ensure_ascii=False)
 
 
-EMPHASIS = re.compile(r"RSA|소인수분해|비밀번호|공개키|비밀키|개인정보|소수|보안|\d+(?:\.\d+)?(?:초|분|%|배|개)?",
-                      flags=re.IGNORECASE)
 SUBTITLE_STYLES = """[Script Info]
 ScriptType: v4.00+
 PlayResX: 1080
@@ -271,12 +269,29 @@ def rectangle(left, top, right, bottom):
     return polygon([(left, top), (right, top), (right, bottom), (left, bottom)])
 
 
-def circle_stroke(x, y, rx, ry, fraction):
-    steps = max(2, round(48 * fraction))
-    angles = [-math.pi / 2 + math.tau * fraction * step / steps for step in range(steps + 1)]
-    outer = [(x + rx * math.cos(a), y + ry * math.sin(a)) for a in angles]
-    inner = [(x + (rx - 4) * math.cos(a), y + (ry - 4) * math.sin(a)) for a in reversed(angles)]
-    return polygon(outer + inner)
+def pencil_points(vertices):
+    points = [vertices[0]]
+    for (x, y), (right, bottom) in zip(vertices, vertices[1:]):
+        count = max(1, round(math.hypot(right - x, bottom - y) / 9))
+        for step in range(1, count + 1):
+            phase = len(points)
+            points.append((x + (right - x) * step / count + 1.4 * math.sin(phase * 0.83),
+                           y + (bottom - y) * step / count + 2.1 * math.sin(phase * 0.69)))
+    return points
+
+
+def pencil_outline(points, width, offset=0):
+    sides = ([], [])
+    for index, (x, y) in enumerate(points):
+        before, after = points[max(0, index - 1)], points[min(index + 1, len(points) - 1)]
+        dx, dy = after[0] - before[0], after[1] - before[1]
+        length = max(1, math.hypot(dx, dy))
+        nx, ny = -dy / length, dx / length
+        half = width * (0.52 + 0.21 * math.sin(index * 1.55))
+        for side, direction in zip(sides, (-1, 1)):
+            distance = offset + direction * half
+            side.append((x + distance * nx, y + distance * ny))
+    return polygon(sides[0] + sides[1][::-1])
 
 
 def write_card(path, card, frames, motion):
@@ -295,7 +310,7 @@ def write_card(path, card, frames, motion):
 
     def text(y, size, value, *, x=522, color="FFFFFF", start=0, type_on=False):
         full = ass_text(value)
-        size = min(size, int(size * 786 / max(786, caption_width(value) * size / CAPTION_FONT_SIZE)))
+        size = min(size, int(size * 822 / max(822, caption_width(value) * size / CAPTION_FONT_SIZE)))
         tags = fr"{{\an5\pos({x},{y})\fs{size}\bord0\shad0\c&H{color}&}}"
         duration = min(12, window // 2) if type_on and len(value) <= 26 else 0
         if duration:
@@ -306,23 +321,36 @@ def write_card(path, card, frames, motion):
         fade = r"{\fad(120,0)}" if window and not duration else ""
         emit(2, start + duration, frames, tags + fade + full)
 
-    def star(x, y, *, start, size=22, sparkle=False):
-        points = 4 if sparkle else 5
-        shape = polygon([
-            (size + (size if i % 2 == 0 else size * 0.33) * math.sin(math.pi * i / points),
-             size - (size if i % 2 == 0 else size * 0.33) * math.cos(math.pi * i / points))
-            for i in range(points * 2)
-        ])
-        end = min(frames, start + 13) if sparkle else frames
-        pop = (r"\fscx50\fscy50\t(0,110,\fscx115\fscy115)"
-               r"\t(110,210,\fscx100\fscy100)") if window else ""
-        if window:
-            pop += r"\fad(60,180)" if sparkle else r"\fad(65,0)"
-        emit(3, start, end, fr"{{\an5\pos({x},{y})\p1\bord0\shad0\c&H69DBFF&{pop}}}" + shape)
+    def trace(vertices, start, steps):
+        points = pencil_points(vertices)
+        steps = min(steps, window, max(0, frames - start - 3))
 
-    draw(rectangle(76, 465, 968, 1225), "E8DF80")
-    draw(rectangle(80, 469, 964, 1221), "4A2E16")
-    text(555, 64, title, color="E8DF80")
+        def stroke(section, begin, end):
+            draw(pencil_outline(section, 9, 1.4), "69DBFF", start=begin, end=end, tags=r"\alpha&H80&")
+            draw(pencil_outline(section, 5.5), "69DBFF", start=begin, end=end)
+            draw(pencil_outline(section, 2, -2.1), "E8F4FF", start=begin, end=end, tags=r"\alpha&H45&")
+
+        for step in range(steps):
+            limit = max(2, math.ceil(len(points) * (step + 1) / steps))
+            part = points[:limit]
+            begin = start + step
+            stroke(part, begin, begin + 1)
+            x, y = part[-1]
+            tip = [(x, y), (x + 10, y - 17), (x + 3, y - 24)]
+            draw(polygon(tip), "E8F4FF", start=begin, end=begin + 1)
+            shaft = [(x + 10, y - 17), (x + 42, y - 75),
+                     (x + 33, y - 80), (x + 3, y - 24)]
+            draw(polygon(shaft), "B9D4E9", start=begin, end=begin + 1)
+        stroke(points, start + steps, frames)
+
+    def sparkle(x, y, start):
+        shape = polygon([(x, y - 17), (x + 4, y - 4), (x + 17, y), (x + 4, y + 4),
+                         (x, y + 17), (x - 4, y + 4), (x - 17, y), (x - 4, y - 4)])
+        draw(shape, "E8F4FF", start=start, end=min(frames, start + 12), tags=r"\fad(70,220)")
+
+    draw(rectangle(64, 395, 980, 1280), "E8DF80")
+    draw(rectangle(68, 399, 976, 1276), "4A2E16")
+    text(525, 83, title, color="E8DF80")
     after_title = window // 5
     reveal_mark = window * 3 // 5
     formula = lines[0] if variant == "riemann" else (
@@ -334,86 +362,73 @@ def write_card(path, card, frames, motion):
         draw(rectangle(543, 640, 550, 900), "E8DF80", start=reveal_mark)
         text(735, 34, "허수부", x=318, start=after_title)
         text(808, 34, "실수부", x=708, start=after_title)
-        text(966, 78, formula, start=after_title, type_on=True)
+        text(956, 105, formula, start=after_title, type_on=True)
         for index, line in enumerate(lines[1:]):
-            text(1064 + 65 * index, 48, line, start=reveal_mark)
+            text(1082 + 83 * index, 66, line, start=reveal_mark)
     elif variant in {"compare", "steps"}:
         for index, line in enumerate(lines):
             start = after_title + index * window // max(1, len(lines) * 2)
-            y = 812 + round((index - (len(lines) - 1) / 2) * 145)
-            draw(rectangle(138, y - 55, 905, y + 55), "654329", start=start)
+            y = 835 + round((index - (len(lines) - 1) / 2) * 164)
+            draw(rectangle(111, y - 66, 932, y + 66), "654329", start=start)
             text(y, 48, str(index + 1), x=195, color="E8DF80", start=start)
-            text(y, 62, line, x=548, start=start)
+            text(y, 80, line, x=552, start=start)
         if variant == "compare":
-            star(760, 555, start=reveal_mark)
-            text(1115, 42, "각 항목의 역할을 비교해 보세요", color="E8DF80", start=reveal_mark)
+            radius = 34
+            tips = [(830 + radius * math.sin(math.tau * i / 5),
+                     523 - radius * math.cos(math.tau * i / 5)) for i in (0, 2, 4, 1, 3, 0)]
+            trace(tips, reveal_mark, 15)
+            text(1130, 47, "각 항목의 역할을 비교해 보세요", color="E8DF80", start=reveal_mark)
     elif formula:
         factors = re.fullmatch(r"(\d+)\s*×\s*(\d+)\s*=\s*\d+", formula)
         if factors and all(1 <= int(value) <= 14 for value in factors.groups()):
             rows, cols = map(int, factors.groups())
-            space = min(30, 230 // max(rows, cols))
+            space = min(35, 270 // max(rows, cols))
             left, top = 522 - (cols - 1) * space / 2, 773 - (rows - 1) * space / 2
             for row in range(rows):
                 for col in range(cols):
                     x, y = left + col * space, top + row * space
                     draw(rectangle(x - 5, y - 5, x + 5, y + 5), "E8DF80",
                          start=after_title + row * window // max(1, rows * 2))
-            text(1144, 44, f"{rows}줄에 {cols}개씩 배열", color="E8DF80", start=reveal_mark)
+            text(1170, 63, f"{rows}줄에 {cols}개씩 배열", color="E8DF80", start=reveal_mark)
         y = 1005 if factors else 835
-        text(y, 120, formula, start=after_title, type_on=True)
-        width = min(740, round(caption_width(formula) * 120 / CAPTION_FONT_SIZE))
-        left, right, line_y = 522 - width // 2, 522 + width // 2, y + 67
-        sweep = min(11, window // 2)
-        for i in range(sweep):
-            edge = left + round(width * (i + 1) / sweep)
-            draw(rectangle(left, line_y, edge, line_y + 5), "69DBFF",
-                 start=reveal_mark + i, end=reveal_mark + i + 1)
-        draw(rectangle(left, line_y, right, line_y + 5), "69DBFF", start=reveal_mark + sweep)
+        text(y, 158, formula, start=after_title, type_on=True)
+        width = min(816, round(caption_width(formula) * 158 / CAPTION_FONT_SIZE))
+        left, right, line_y = 522 - width // 2, 522 + width // 2, y + 85
+        trace([(left, line_y + 2), (522, line_y - 2), (right, line_y)], reveal_mark, 12)
         if window:
-            star(min(900, right + 29), y - 45, start=reveal_mark + sweep, size=17, sparkle=True)
+            sparkle(min(917, right + 20), y - 49, reveal_mark + min(12, window))
     else:
         for index, line in enumerate(lines):
-            text(845 + round((index - (len(lines) - 1) / 2) * 101), 68, line,
+            text(815 + round((index - (len(lines) - 1) / 2) * 117), 86, line,
                  start=after_title + index * window // 5)
         if title.endswith("란?"):
-            radius = max(84, min(365, round(caption_width(title) * 64 / CAPTION_FONT_SIZE / 2) + 25))
-            sweep = min(15, window)
-            for i in range(sweep):
-                draw(circle_stroke(522, 554, radius, 54, (i + 1) / sweep), "69DBFF",
-                     start=after_title + i, end=after_title + i + 1)
-            draw(circle_stroke(522, 554, radius, 54, 1), "69DBFF", start=after_title + sweep)
+            radius = max(98, min(422, round(caption_width(title) * 83 / CAPTION_FONT_SIZE / 2) + 26))
+            angles = [-1.7 + math.tau * 1.02 * step / 54 for step in range(55)]
+            ring = [(522 + radius * math.cos(angle), 525 + 72 * math.sin(angle)) for angle in angles]
+            trace(ring, after_title, 18)
         if title == "소수란?":
             for left, right, label in ((203, 452, "1"), (592, 841, "자기 자신")):
                 draw(rectangle(left, 1007, right, 1103), "654329", start=reveal_mark)
-                text(1054, 51, label, x=(left + right) // 2, color="E8DF80", start=reveal_mark)
-            text(1139, 38, "서로 다른 두 약수", start=reveal_mark)
+                text(1054, 60, label, x=(left + right) // 2, color="E8DF80", start=reveal_mark)
+            text(1157, 50, "서로 다른 두 약수", start=reveal_mark)
     path.write_text(SUBTITLE_STYLES + "\n".join(events) + "\n", encoding="utf-8")
 
 
 def scene_filters(passage, frames, index, count, motion, captions, still=False, card=False):
-    filters = ["scale=1080:1920:force_original_aspect_ratio=increase:force_divisible_by=2",
-               "crop=1080:1920", "setsar=1", "fps=30"]
-    question = "?" in passage or "？" in passage
-    numerical = bool(re.search(r"\d", passage))
-    progress = f"min(on/{max(1, frames - 1)},1)"
+    zoom_photo = motion and still and not card and frames >= 45
+    size = "1440:2560" if zoom_photo else "1080:1920"
+    filters = [f"scale={size}:force_original_aspect_ratio=increase:force_divisible_by=2",
+               f"crop={size}", "setsar=1", "fps=30"]
     if card:
         filters.extend(["drawgrid=w=90:h=90:t=2:c=white@0.08", f"ass=card-{index:02d}.ass"])
     elif motion:
-        if question:
-            zoom = "1+0.09*min(on/10,1)"
-            x = "(iw-iw/zoom)/2"
-        elif numerical or EMPHASIS.search(passage):
-            zoom = f"1+0.10*{progress}"
-            x = "(iw-iw/zoom)/2"
-        else:
-            zoom = "1.07"
-            x = f"(iw-iw/zoom)*{progress}" if index % 2 == 0 else f"(iw-iw/zoom)*(1-{progress})"
-        filters.append(f"zoompan=z='{zoom}':x='{x}':y='(ih-ih/zoom)/2':d=1:s=1080x1920:fps=30")
-        if re.search(r"암호|보안|디지털|서버|RSA", passage, re.IGNORECASE):
-            filters.append("eq=contrast=1.08:saturation=0.88")
-        elif numerical:
-            filters.append("eq=contrast=1.06:saturation=1.10")
-        fade = min(6, frames // 5)
+        if zoom_photo:
+            eased = f"(1-cos(PI*min(on/{frames - 1},1)))/2"
+            zoom_out = bool(re.search(r"전체|한눈|비교|마지막", passage)) or index % 2 == 1
+            zoom = f"1.045-0.045*{eased}" if zoom_out else f"1+0.045*{eased}"
+            filters.append(f"zoompan=z='{zoom}':x='(iw-iw/zoom)/2':y='(ih-ih/zoom)/2'"
+                           ":d=1:s=1080x1920:fps=30")
+        fade = min(4, frames // 5)
         if fade:
             filters.append(f"fade=t=in:s=0:n={fade}")
             if index < count - 1 or still:
@@ -492,7 +507,26 @@ def unrestricted_license(license_id, label, url, restrictions):
     return None
 
 
+def subject_terms(text):
+    words = re.findall(r"[^\W\d_]+", text.casefold())
+    fillers = {"a", "an", "the", "of", "for", "in", "on", "with", "and", "at", "image", "video",
+               "photo", "file", "jpg", "jpeg", "png", "webm", "mp4", "view", "footage", "abstract", "background"}
+    return {word[:-1] if word.isascii() and len(word) > 3 and word.endswith("s")
+            and not word.endswith("ss") else word
+            for word in words if word not in fillers}
+
+
+def subject_match(query, title):
+    requested = subject_terms(query)
+    if not requested:
+        return False
+    matched = requested & subject_terms(title)
+    return len(matched) >= math.ceil(len(requested) * 0.8)
+
+
 def commons_media(query, *, video=False):
+    if not subject_terms(query):
+        return []
     media_type = "video" if video else "bitmap"
     search = f"{query} filetype:{media_type} incategory:CC-Zero|Public-domain-mark"
     params = urlencode({
@@ -513,6 +547,9 @@ def commons_media(query, *, video=False):
     pages = result.get("query", {}).get("pages", [])
     candidates = []
     for page in sorted(pages, key=lambda item: item.get("index", 0)):
+        title = page.get("title", "").removeprefix("File:")
+        if not subject_match(query, title):
+            continue
         info = next(iter(page.get("imageinfo", [])), {})
         valid_types = {"video/mp4", "video/webm", "video/ogg"} if video else {
             "image/jpeg", "image/png", "image/webp"}
@@ -538,7 +575,7 @@ def commons_media(query, *, video=False):
         if urlsplit(page_url).hostname != "commons.wikimedia.org":
             continue
         item = {"id": f"commons-{page['pageid']}", "url": page_url,
-                "title": page["title"].removeprefix("File:"),
+                "title": title,
                 "user": {"name": author}, "license": label, "license_url": license_url,
                 "video": video}
         original = info.get("url", "")
