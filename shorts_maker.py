@@ -1,4 +1,5 @@
 import json
+import math
 from html import unescape
 from http.client import IncompleteRead
 import os
@@ -226,6 +227,8 @@ def write_subtitles(path, passage, frames):
 
 
 def explanation_card(text):
+    if re.search(r"리만\s*가설", text) and re.search(r"제타|영점|실수부|가설이란", text):
+        return "리만 가설", ["Re(s) = 1/2", "자명하지 않은 영점은", "이 직선 위에 있다는 가설"], "riemann"
     equation = re.search(r"\d+(?:\.\d+)?\s*[×÷+−=*/-]\s*\d+(?:\.\d+)?\s*=\s*-?\d+(?:\.\d+)?", text)
     if equation:
         formula = caption_lines(equation[0].replace("*", "×").replace("/", "÷"), 20)
@@ -259,53 +262,132 @@ def explanation_card(text):
     return None
 
 
+def polygon(points):
+    coords = [f"{round(x)} {round(y)}" for x, y in points]
+    return f"m {coords[0]} l " + " ".join(coords[1:])
+
+
+def rectangle(left, top, right, bottom):
+    return polygon([(left, top), (right, top), (right, bottom), (left, bottom)])
+
+
+def circle_stroke(x, y, rx, ry, fraction):
+    steps = max(2, round(48 * fraction))
+    angles = [-math.pi / 2 + math.tau * fraction * step / steps for step in range(steps + 1)]
+    outer = [(x + rx * math.cos(a), y + ry * math.sin(a)) for a in angles]
+    inner = [(x + (rx - 4) * math.cos(a), y + (ry - 4) * math.sin(a)) for a in reversed(angles)]
+    return polygon(outer + inner)
+
+
 def write_card(path, card, frames, motion):
     title, lines = card[:2]
     variant = card[2] if len(card) == 3 else None
-    end = subtitle_time(frames)
-    intro = r"\fad(150,120)" if motion else ""
-    border = r"{\an7\pos(0,0)\p1\bord0\shad0\c&HE8DF80&" + intro + "}"
-    fill = r"{\an7\pos(0,0)\p1\bord0\shad0\c&H4A2E16&" + intro + "}"
-    box = ("m 116 594 l 928 594 b 950 594 968 612 968 634 l 968 1130 "
-           "b 968 1152 950 1170 928 1170 l 116 1170 b 94 1170 76 1152 76 1130 "
-           "l 76 634 b 76 612 94 594 116 594")
-    inner = ("m 116 598 l 928 598 b 948 598 964 614 964 634 l 964 1130 "
-             "b 964 1150 948 1166 928 1166 l 116 1166 b 96 1166 80 1150 80 1130 "
-             "l 80 634 b 80 614 96 598 116 598")
-    events = [(0, border + box), (1, fill + inner)]
-    elements = [(705, 54, title, "E8DF80")]
-    marker = r"{\an7\pos(0,0)\p1\bord0\shad0\c&H69DBFF&" + intro + "}"
-    for index, line in enumerate(lines):
-        units = sum(0.52 if char.isascii() else 1 for char in line)
-        font = min(132 if len(lines) == 1 else 76, int(780 / max(1, units)))
-        y = 920 + round((index - (len(lines) - 1) / 2) * (120 if variant else 105))
-        if variant:
-            top, bottom = y - 48, y + 48
-            events.append((2, r"{\an7\pos(0,0)\p1\bord0\shad0\c&H654329&" + intro + "}"
-                           + f"m 126 {top} l 918 {top} 918 {bottom} 126 {bottom}"))
-            line = f"{index + 1:02d}   {line}"
-            font = min(font, int(690 / max(1, units + 2.2)))
-        if len(lines) == 1 and "=" in line:
-            left, right = 522 - round(units * font / 2), 522 + round(units * font / 2)
-            line_y = y + round(font * 0.62)
-            events.append((2, marker + f"m {left} {line_y} l {right} {line_y} {right} {line_y+5} {left} {line_y+5}"))
-        elements.append((y, font, line, "FFFFFF"))
-    if variant == "compare":
-        events.append((2, r"{\an7\pos(0,0)\p1\bord0\shad0\c&H69DBFF&" + intro + "}"
-                       "m 700 686 l 707 699 722 701 711 711 714 726 700 719 686 726 689 711 678 701 693 699"))
-    elif title.endswith("란?"):
-        radius = max(74, min(360, round(caption_width(title) * 54 / CAPTION_FONT_SIZE / 2) + 24))
-        left, right = 522 - radius, 522 + radius
-        events.append((2, r"{\an7\pos(0,0)\p1\bord4\shad0\alpha&H00&\1a&HFF&\3c&H69DBFF&" + intro + "}"
-                       f"m {left} 705 b {left} 650 {right} 650 {right} 705 "
-                       f"b {right} 760 {left} 760 {left} 705"))
-    for y, font, text, color in elements:
-        tags = fr"{{\an5\pos(522,{y})\fs{font}\bord0\shad0\c&H{color}&{intro}}}"
-        events.append((3, tags + ass_text(text)))
-    path.write_text(SUBTITLE_STYLES + "\n".join(
-        f"Dialogue: {layer},0:00:00.00,{end},Caption,,0,0,0,,{event}"
-        for layer, event in events
-    ) + "\n", encoding="utf-8")
+    # Keep the reveal short so the completed card remains readable for most of the scene.
+    window = min(30, frames // 4) if motion else 0
+    events = []
+
+    def emit(layer, start, end, event):
+        if start < end:
+            events.append(f"Dialogue: {layer},{subtitle_time(start)},{subtitle_time(end)},Caption,,0,0,0,,{event}")
+
+    def draw(shape, color, *, start=0, end=frames, tags=""):
+        emit(1, start, end, fr"{{\an7\pos(0,0)\p1\bord0\shad0\c&H{color}&{tags}}}" + shape)
+
+    def text(y, size, value, *, x=522, color="FFFFFF", start=0, type_on=False):
+        full = ass_text(value)
+        size = min(size, int(size * 786 / max(786, caption_width(value) * size / CAPTION_FONT_SIZE)))
+        tags = fr"{{\an5\pos({x},{y})\fs{size}\bord0\shad0\c&H{color}&}}"
+        duration = min(12, window // 2) if type_on and len(value) <= 26 else 0
+        if duration:
+            for step in range(duration):
+                count = math.ceil((step + 1) * len(full) / duration)
+                reveal = tags + full[:count] + r"{\alpha&HFF&}" + full[count:]
+                emit(2, start + step, start + step + 1, reveal)
+        fade = r"{\fad(120,0)}" if window and not duration else ""
+        emit(2, start + duration, frames, tags + fade + full)
+
+    def star(x, y, *, start, size=22, sparkle=False):
+        points = 4 if sparkle else 5
+        shape = polygon([
+            (size + (size if i % 2 == 0 else size * 0.33) * math.sin(math.pi * i / points),
+             size - (size if i % 2 == 0 else size * 0.33) * math.cos(math.pi * i / points))
+            for i in range(points * 2)
+        ])
+        end = min(frames, start + 13) if sparkle else frames
+        pop = (r"\fscx50\fscy50\t(0,110,\fscx115\fscy115)"
+               r"\t(110,210,\fscx100\fscy100)") if window else ""
+        if window:
+            pop += r"\fad(60,180)" if sparkle else r"\fad(65,0)"
+        emit(3, start, end, fr"{{\an5\pos({x},{y})\p1\bord0\shad0\c&H69DBFF&{pop}}}" + shape)
+
+    draw(rectangle(76, 465, 968, 1225), "E8DF80")
+    draw(rectangle(80, 469, 964, 1221), "4A2E16")
+    text(555, 64, title, color="E8DF80")
+    after_title = window // 5
+    reveal_mark = window * 3 // 5
+    formula = lines[0] if variant == "riemann" else (
+        " ".join(lines) if title.endswith("예시") and "=" in " ".join(lines) else None)
+
+    if variant == "riemann":
+        draw(rectangle(300, 770, 745, 773), "C4BCA5", start=after_title)
+        draw(rectangle(399, 642, 402, 904), "C4BCA5", start=after_title)
+        draw(rectangle(543, 640, 550, 900), "E8DF80", start=reveal_mark)
+        text(735, 34, "허수부", x=318, start=after_title)
+        text(808, 34, "실수부", x=708, start=after_title)
+        text(966, 78, formula, start=after_title, type_on=True)
+        for index, line in enumerate(lines[1:]):
+            text(1064 + 65 * index, 48, line, start=reveal_mark)
+    elif variant in {"compare", "steps"}:
+        for index, line in enumerate(lines):
+            start = after_title + index * window // max(1, len(lines) * 2)
+            y = 812 + round((index - (len(lines) - 1) / 2) * 145)
+            draw(rectangle(138, y - 55, 905, y + 55), "654329", start=start)
+            text(y, 48, str(index + 1), x=195, color="E8DF80", start=start)
+            text(y, 62, line, x=548, start=start)
+        if variant == "compare":
+            star(760, 555, start=reveal_mark)
+            text(1115, 42, "각 항목의 역할을 비교해 보세요", color="E8DF80", start=reveal_mark)
+    elif formula:
+        factors = re.fullmatch(r"(\d+)\s*×\s*(\d+)\s*=\s*\d+", formula)
+        if factors and all(1 <= int(value) <= 14 for value in factors.groups()):
+            rows, cols = map(int, factors.groups())
+            space = min(30, 230 // max(rows, cols))
+            left, top = 522 - (cols - 1) * space / 2, 773 - (rows - 1) * space / 2
+            for row in range(rows):
+                for col in range(cols):
+                    x, y = left + col * space, top + row * space
+                    draw(rectangle(x - 5, y - 5, x + 5, y + 5), "E8DF80",
+                         start=after_title + row * window // max(1, rows * 2))
+            text(1144, 44, f"{rows}줄에 {cols}개씩 배열", color="E8DF80", start=reveal_mark)
+        y = 1005 if factors else 835
+        text(y, 120, formula, start=after_title, type_on=True)
+        width = min(740, round(caption_width(formula) * 120 / CAPTION_FONT_SIZE))
+        left, right, line_y = 522 - width // 2, 522 + width // 2, y + 67
+        sweep = min(11, window // 2)
+        for i in range(sweep):
+            edge = left + round(width * (i + 1) / sweep)
+            draw(rectangle(left, line_y, edge, line_y + 5), "69DBFF",
+                 start=reveal_mark + i, end=reveal_mark + i + 1)
+        draw(rectangle(left, line_y, right, line_y + 5), "69DBFF", start=reveal_mark + sweep)
+        if window:
+            star(min(900, right + 29), y - 45, start=reveal_mark + sweep, size=17, sparkle=True)
+    else:
+        for index, line in enumerate(lines):
+            text(845 + round((index - (len(lines) - 1) / 2) * 101), 68, line,
+                 start=after_title + index * window // 5)
+        if title.endswith("란?"):
+            radius = max(84, min(365, round(caption_width(title) * 64 / CAPTION_FONT_SIZE / 2) + 25))
+            sweep = min(15, window)
+            for i in range(sweep):
+                draw(circle_stroke(522, 554, radius, 54, (i + 1) / sweep), "69DBFF",
+                     start=after_title + i, end=after_title + i + 1)
+            draw(circle_stroke(522, 554, radius, 54, 1), "69DBFF", start=after_title + sweep)
+        if title == "소수란?":
+            for left, right, label in ((203, 452, "1"), (592, 841, "자기 자신")):
+                draw(rectangle(left, 1007, right, 1103), "654329", start=reveal_mark)
+                text(1054, 51, label, x=(left + right) // 2, color="E8DF80", start=reveal_mark)
+            text(1139, 38, "서로 다른 두 약수", start=reveal_mark)
+    path.write_text(SUBTITLE_STYLES + "\n".join(events) + "\n", encoding="utf-8")
 
 
 def scene_filters(passage, frames, index, count, motion, captions, still=False, card=False):
@@ -333,8 +415,7 @@ def scene_filters(passage, frames, index, count, motion, captions, still=False, 
             filters.append("eq=contrast=1.06:saturation=1.10")
         fade = min(6, frames // 5)
         if fade:
-            color = "white" if index and numerical else "black"
-            filters.append(f"fade=t=in:s=0:n={fade}:color={color}")
+            filters.append(f"fade=t=in:s=0:n={fade}")
             if index < count - 1 or still:
                 filters.append(f"fade=t=out:s={frames-fade}:n={fade}")
     if captions and passage:
