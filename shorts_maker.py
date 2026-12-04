@@ -183,6 +183,10 @@ def phrase_boundary(word):
     return bool(re.search(r"[,，;；:]$|(?:하면|라면|지만|는데|고서|어서|해서|이며|하면서|때문에)$", word))
 
 
+def keep_with_next(word):
+    return word in {"한", "두", "세", "네", "몇", "각", "이", "그", "저", "모든", "같은"} or word.isdecimal()
+
+
 def caption_layout(words):
     full = " ".join(words)
     if len(words) == 1 or caption_width(full) <= CAPTION_MAX_WIDTH:
@@ -190,7 +194,9 @@ def caption_layout(words):
     else:
         rows = [(" ".join(words[:i]), " ".join(words[i:])) for i in range(1, len(words))]
         lines = min(rows, key=lambda pair: (
-            max(map(caption_width, pair)) + (30 if not phrase_boundary(pair[0].split()[-1]) else 0),
+            max(map(caption_width, pair))
+            + (30 if not phrase_boundary(pair[0].split()[-1]) else 0)
+            + (160 if keep_with_next(pair[0].split()[-1]) else 0),
             abs(caption_width(pair[0]) - caption_width(pair[1])),
         ))
     width = max(1, max(map(caption_width, lines)))
@@ -216,6 +222,7 @@ def subtitle_cues(text):
                 candidates.append((end, layout))
             best_end = candidates[-1][0]
             end, layout = max(candidates, key=lambda item: (
+                not keep_with_next(words[item[0] - 1]),
                 item[0] >= max(2, best_end - 2) and phrase_boundary(words[item[0] - 1]),
                 len(words) - item[0] != 1, item[0],
             ))
