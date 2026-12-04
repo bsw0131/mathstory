@@ -1,21 +1,18 @@
 import json
-from contextlib import closing
 from html import unescape
 from http.client import IncompleteRead
 import os
 from pathlib import Path
 import re
 import shutil
-import sqlite3
 import subprocess
 import tempfile
 import threading
-import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 import unicodedata
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode, urlsplit, urlunsplit
+from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 import uuid
 
@@ -242,9 +239,9 @@ def explanation_card(text):
                        "나누면": ("나눗셈 예시", "÷"), "빼면": ("뺄셈 예시", "−")}[verb]
         return label, [f"{a} {sign} {b} = {result}"]
     if "공개키" in text and "비밀키" in text and re.search(r"암호화|복호화", text):
-        return "RSA의 키 역할", ["공개키  →  암호화", "비밀키  →  복호화"]
+        return "RSA의 키 역할", ["공개키  →  암호화", "비밀키  →  복호화"], "compare"
     if "소인수분해" in text and re.search(r"곱|어렵|rsa", text, re.IGNORECASE):
-        return "RSA의 수학적 원리", ["소수 두 개 → 곱하기", "곱 → 두 소수 찾기"]
+        return "RSA의 수학적 원리", ["소수 두 개 → 곱하기", "곱 → 두 소수 찾기"], "compare"
     if "소수" in text and "자기 자신" in text and "나누" in text:
         return "소수란?", ["약수가 1과 자기 자신", "두 개뿐인 자연수"]
     definition = re.search(r"(?:^|[.!?]\s+)([가-힣A-Za-z][가-힣A-Za-z0-9 ·-]{0,14})란\s+([^.!?。]+)", text)
@@ -252,11 +249,19 @@ def explanation_card(text):
         title, body = definition.groups()
         if len(body) <= 50:
             return title.strip() + "란?", caption_lines(body, 16)
+    steps = re.findall(r"(?:첫째|둘째|셋째|[123]\s*단계)\s*[,.)：:]?\s*([^.!?。]+?)(?=첫째|둘째|셋째|[123]\s*단계|[.!?。]|$)", text)
+    if 2 <= len(steps) <= 3 and all(2 <= len(step.strip()) <= 24 for step in steps):
+        return "순서대로 보기", [step.strip(" ,，;；") for step in steps], "steps"
+    comparison = re.search(r"(?:^|[.!?]\s+)([가-힣A-Za-z0-9]{1,12})(?:와|과)\s*"
+                           r"([가-힣A-Za-z0-9]{1,12})(?:의|을|를)?\s*(?:차이|비교)", text)
+    if comparison:
+        return "두 가지 비교", list(comparison.groups()), "compare"
     return None
 
 
 def write_card(path, card, frames, motion):
-    title, lines = card
+    title, lines = card[:2]
+    variant = card[2] if len(card) == 3 else None
     end = subtitle_time(frames)
     intro = r"\fad(150,120)" if motion else ""
     border = r"{\an7\pos(0,0)\p1\bord0\shad0\c&HE8DF80&" + intro + "}"
@@ -269,13 +274,34 @@ def write_card(path, card, frames, motion):
              "l 80 634 b 80 614 96 598 116 598")
     events = [(0, border + box), (1, fill + inner)]
     elements = [(705, 54, title, "E8DF80")]
+    marker = r"{\an7\pos(0,0)\p1\bord0\shad0\c&H69DBFF&" + intro + "}"
     for index, line in enumerate(lines):
         units = sum(0.52 if char.isascii() else 1 for char in line)
         font = min(132 if len(lines) == 1 else 76, int(780 / max(1, units)))
-        elements.append((920 + round((index - (len(lines) - 1) / 2) * 105), font, line, "FFFFFF"))
+        y = 920 + round((index - (len(lines) - 1) / 2) * (120 if variant else 105))
+        if variant:
+            top, bottom = y - 48, y + 48
+            events.append((2, r"{\an7\pos(0,0)\p1\bord0\shad0\c&H654329&" + intro + "}"
+                           + f"m 126 {top} l 918 {top} 918 {bottom} 126 {bottom}"))
+            line = f"{index + 1:02d}   {line}"
+            font = min(font, int(690 / max(1, units + 2.2)))
+        if len(lines) == 1 and "=" in line:
+            left, right = 522 - round(units * font / 2), 522 + round(units * font / 2)
+            line_y = y + round(font * 0.62)
+            events.append((2, marker + f"m {left} {line_y} l {right} {line_y} {right} {line_y+5} {left} {line_y+5}"))
+        elements.append((y, font, line, "FFFFFF"))
+    if variant == "compare":
+        events.append((2, r"{\an7\pos(0,0)\p1\bord0\shad0\c&H69DBFF&" + intro + "}"
+                       "m 700 686 l 707 699 722 701 711 711 714 726 700 719 686 726 689 711 678 701 693 699"))
+    elif title.endswith("란?"):
+        radius = max(74, min(360, round(caption_width(title) * 54 / CAPTION_FONT_SIZE / 2) + 24))
+        left, right = 522 - radius, 522 + radius
+        events.append((2, r"{\an7\pos(0,0)\p1\bord4\shad0\alpha&H00&\1a&HFF&\3c&H69DBFF&" + intro + "}"
+                       f"m {left} 705 b {left} 650 {right} 650 {right} 705 "
+                       f"b {right} 760 {left} 760 {left} 705"))
     for y, font, text, color in elements:
         tags = fr"{{\an5\pos(522,{y})\fs{font}\bord0\shad0\c&H{color}&{intro}}}"
-        events.append((2, tags + ass_text(text)))
+        events.append((3, tags + ass_text(text)))
     path.write_text(SUBTITLE_STYLES + "\n".join(
         f"Dialogue: {layer},0:00:00.00,{end},Caption,,0,0,0,,{event}"
         for layer, event in events
@@ -367,118 +393,27 @@ def local_plan(script, seconds):
         ) from None
 
 
-def pexels_candidates(query, key, frames):
-    params = urlencode({"query": query, "orientation": "portrait", "per_page": 12})
-    request = Request(f"https://api.pexels.com/v1/videos/search?{params}",
-                      headers={"Authorization": key})
-    try:
-        videos = get_json(request)["videos"]
-    except HTTPError as error:
-        messages = {401: "Pexels API 키를 확인해 주세요.",
-                    403: "Pexels에서 이 API 키의 접근을 허용하지 않았습니다.",
-                    429: "Pexels 검색 한도에 도달했습니다. 잠시 후 다시 시도해 주세요."}
-        raise RuntimeError(messages.get(error.code, f"Pexels 검색 오류 ({error.code})")) from None
-    for video in sorted(videos, key=lambda item: item["duration"] < frames / FPS):
-        files = [file for file in video["video_files"]
-                 if file.get("file_type") == "video/mp4" and file.get("width")
-                 and file.get("height") and file["height"] > file["width"]
-                 and urlsplit(file.get("link", "")).scheme == "https"]
-        if files:
-            best = min(files, key=lambda file: (
-                file["width"] < 720, abs(file["width"] - 1080)))
-            yield video, best["link"]
+def unrestricted_license(license_id, label, url, restrictions):
+    if restrictions.strip():
+        return None
+    path = urlsplit(url)
+    if path.hostname not in {"creativecommons.org", "www.creativecommons.org"}:
+        return None
+    deed = re.fullmatch(r"/publicdomain/(zero|mark)/1\.0(?:/(?:deed|legalcode)(?:\.[A-Za-z-]+)?)?/?",
+                        path.path)
+    if not deed:
+        return None
+    if license_id in {"cc0", "cc-zero"} and deed[1] == "zero":
+        return "CC0 1.0", "https://creativecommons.org/publicdomain/zero/1.0/"
+    if (license_id in {"pd", "pdm", "public-domain-mark"}
+            and deed[1] == "mark"):
+        return label or "Public Domain Mark 1.0", "https://creativecommons.org/publicdomain/mark/1.0/"
+    return None
 
 
-def pixabay_hits(query, key, *, check_connection=False, photos=False):
-    if not key or any(char.isspace() for char in key) or "://" in key or "key=" in key:
-        raise ValueError("Pixabay API 키 값만 붙여 넣어 주세요.")
-    cache_dir = APP_DATA
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    cache_key = f"photo:{query}" if photos else query
-    with closing(sqlite3.connect(cache_dir / "pixabay.sqlite3")) as db, db:
-        db.execute("CREATE TABLE IF NOT EXISTS searches (query TEXT PRIMARY KEY, "
-                   "expires REAL, hits TEXT)")
-        cached = db.execute("SELECT hits FROM searches WHERE query=? AND expires>?",
-                            (cache_key, time.time())).fetchone()
-        if cached and not check_connection:
-            return json.loads(cached[0])
-        lang = "ko" if re.search(r"[가-힣]", query) else "en"
-        parameters = {"key": key, "q": query, "lang": lang, "safesearch": "true", "per_page": 20}
-        if photos:
-            parameters["image_type"] = "photo"
-        params = urlencode(parameters)
-        endpoint = "https://pixabay.com/api/" if photos else "https://pixabay.com/api/videos/"
-        try:
-            request = Request(f"{endpoint}?{params}", headers={
-                "Accept": "application/json", "User-Agent": "ShortsMaker/1.0",
-            })
-            hits = get_json(request)["hits"]
-        except HTTPError as error:
-            with error:
-                body = error.read(4096).decode("utf-8", errors="replace").lower()
-            if error.code == 429:
-                reason = "검색 한도에 도달했습니다. 잠시 후 다시 시도해 주세요."
-            elif error.headers.get("cf-mitigated") == "challenge":
-                reason = "Pixabay의 웹 보안 확인이 앱의 요청을 차단했습니다."
-            elif "invalid api key" in body or "invalid or missing api key" in body or error.code == 401:
-                reason = "API 키 인증에 실패했습니다. Pixabay에 로그인해 표시된 키를 다시 복사해 주세요."
-            elif error.code == 403:
-                reason = "서버가 앱의 접근을 거부했습니다. 키가 틀렸는지는 이 응답만으로 확인할 수 없습니다."
-            elif error.code == 400:
-                reason = "서버가 검색 요청을 거부했습니다. 연결 확인으로 키와 검색 문제를 구분해 주세요."
-            else:
-                reason = "검색 요청을 처리하지 못했습니다."
-            raise RuntimeError(f"Pixabay HTTP {error.code}\n{reason}") from None
-        except (ValueError, KeyError, TypeError):
-            raise RuntimeError("Pixabay에서 예상한 검색 응답을 받지 못했습니다.") from None
-        except (URLError, TimeoutError):
-            raise RuntimeError("Pixabay에 접속할 수 없습니다. 인터넷 연결을 확인해 주세요.") from None
-        db.execute("DELETE FROM searches WHERE expires<=?", (time.time(),))
-        db.execute("INSERT OR REPLACE INTO searches VALUES (?, ?, ?)",
-                   (cache_key, time.time() + 86400, json.dumps(hits)))
-        return hits
-
-
-def pixabay_candidates(query, key, frames):
-    candidates = []
-    for hit in pixabay_hits(query, key):
-        files = [file for file in hit["videos"].values()
-                 if file.get("width") and file.get("height") and file.get("url")
-                 and urlsplit(file["url"]).scheme == "https"
-                 and urlsplit(file["url"]).hostname == "cdn.pixabay.com"
-                 and (file.get("size") or 0) <= MAX_CLIP_BYTES]
-        if files:
-            def rank(file):
-                width, height = file["width"], file["height"]
-                crop_width = min(width, height * 9 / 16)
-                return (width >= height, crop_width < 720, abs(crop_width - 1080))
-
-            ordered = sorted(files, key=rank)
-            best = ordered[0]
-            video = {"id": hit["id"], "url": hit["pageURL"],
-                     "user": {"name": hit["user"]},
-                     "alternate_urls": list(dict.fromkeys(file["url"] for file in ordered[1:]))}
-            candidates.append((best["width"] >= best["height"],
-                               hit["duration"] < frames / FPS, video, best["url"]))
-    candidates.sort(key=lambda item: item[:2])
-    return [(video, url) for _, _, video, url in candidates]
-
-
-def pixabay_photos(query, key):
-    hits = sorted(pixabay_hits(query, key, photos=True),
-                  key=lambda hit: hit.get("imageWidth", 0) > hit.get("imageHeight", 0))
-    for hit in hits:
-        urls = [url for field in ("largeImageURL", "webformatURL") if (url := hit.get(field))
-                and urlsplit(url).scheme == "https"
-                and urlsplit(url).hostname in {"pixabay.com", "cdn.pixabay.com"}]
-        if urls:
-            yield {"id": f"photo-{hit['id']}", "url": hit["pageURL"],
-                   "user": {"name": hit["user"]}, "alternate_urls": urls[1:]}, urls[0]
-
-
-def commons_photos(query):
-    search = (f"{query} filetype:bitmap "
-              "incategory:CC-BY-4.0|CC-BY-3.0|CC-BY-2.0|CC-Zero|PD-old|PD-US")
+def commons_media(query, *, video=False):
+    media_type = "video" if video else "bitmap"
+    search = f"{query} filetype:{media_type} incategory:CC-Zero|Public-domain-mark"
     params = urlencode({
         "action": "query", "generator": "search", "gsrsearch": search,
         "gsrnamespace": 6, "gsrlimit": 12, "prop": "imageinfo",
@@ -498,7 +433,9 @@ def commons_photos(query):
     candidates = []
     for page in sorted(pages, key=lambda item: item.get("index", 0)):
         info = next(iter(page.get("imageinfo", [])), {})
-        if info.get("mime") not in {"image/jpeg", "image/png", "image/webp"}:
+        valid_types = {"video/mp4", "video/webm", "video/ogg"} if video else {
+            "image/jpeg", "image/png", "image/webp"}
+        if info.get("mime") not in valid_types or info.get("size", 0) > MAX_CLIP_BYTES and video:
             continue
         meta = info.get("extmetadata", {})
         license_id = meta.get("License", {}).get("value", "").lower()
@@ -507,14 +444,12 @@ def commons_photos(query):
         author_html = (meta.get("Attribution", {}).get("value")
                        or meta.get("Artist", {}).get("value", ""))
         author = " ".join(unescape(re.sub(r"<[^>]+>", " ", author_html)).split())
-        cc_by = bool(re.fullmatch(r"cc-by-\d\.\d", license_id))
-        if meta.get("Restrictions", {}).get("value", "").strip():
+        license_record = unrestricted_license(license_id, label, license_url,
+                                              meta.get("Restrictions", {}).get("value", ""))
+        if not license_record:
             continue
-        if not (cc_by or license_id in {"pd", "cc0", "cc-zero", "pdm"}):
-            continue
-        if not label or (cc_by and (not author or urlsplit(license_url).hostname != "creativecommons.org")):
-            continue
-        link = info.get("thumburl") or info.get("url", "")
+        label, license_url = license_record
+        link = info.get("url", "") if video else (info.get("thumburl") or info.get("url", ""))
         link_parts = urlsplit(link)
         if link_parts.scheme != "https" or link_parts.hostname not in WIKIMEDIA_MEDIA_HOSTS:
             continue
@@ -524,7 +459,7 @@ def commons_photos(query):
         item = {"id": f"commons-{page['pageid']}", "url": page_url,
                 "title": page["title"].removeprefix("File:"),
                 "user": {"name": author}, "license": label, "license_url": license_url,
-                "provider": "Wikimedia Commons"}
+                "video": video}
         original = info.get("url", "")
         original_parts = urlsplit(original)
         if (original != link and original_parts.scheme == "https"
@@ -538,11 +473,9 @@ def commons_photos(query):
 def download(url, path):
     parts = urlsplit(url)
     photo = path.suffix.lower() == ".jpg"
-    if not photo and parts.hostname == "cdn.pixabay.com" and not parts.query:
-        url = urlunsplit(parts._replace(query="download=1"))
     request = Request(url, headers={"User-Agent": WIKIMEDIA_AGENT if parts.hostname in WIKIMEDIA_MEDIA_HOSTS
                                     else "ShortsMaker/1.0",
-                                    "Accept": ("image/*" if photo else "video/mp4")
+                                    "Accept": ("image/*" if photo else "video/*")
                                     + ",application/octet-stream;q=0.9"})
     with urlopen(request, timeout=20) as response:
         if response.headers.get_content_type() in {"text/html", "application/json"}:
@@ -612,9 +545,29 @@ def ffmpeg(executable, args, cwd, *, output=None):
         raise RuntimeError(f"영상 처리 오류\n{result.stderr[-1500:]}")
 
 
-def render(output, key, scenes, media, seconds, report, provider="Pixabay", *,
-           script="", motion=False, captions=False, cards=False, overrides=None,
-           commons_fallback=False):
+def media_input(source):
+    if Path(source).suffix.lower() in STILL_SUFFIXES:
+        return ["-loop", "1", "-framerate", str(FPS), "-i", str(source)]
+    return ["-stream_loop", "-1", "-i", str(source)]
+
+
+def split_inputs(paths, final_filter):
+    count = len(paths)
+    height = (900 // count) // 2 * 2
+    inputs, layers = [], []
+    for index, path in enumerate(paths):
+        inputs.extend(media_input(path))
+        layers.append(f"[{index}:v:0]scale=928:{height}:force_original_aspect_ratio=increase:"
+                      f"force_divisible_by=2,crop=928:{height},setsar=1,fps=30,"
+                      f"pad=928:{height + 16}:0:0:0x0B1529[p{index}]")
+    stack = "".join(f"[p{index}]" for index in range(count))
+    layers.append(f"{stack}vstack=inputs={count},pad=1080:1920:76:"
+                  f"{880 - (height + 16) * count // 2}:0x0B1529,{final_filter}[out]")
+    return [*inputs, "-filter_complex", ";".join(layers), "-map", "[out]"]
+
+
+def render(output, scenes, media, seconds, report, *,
+           script="", motion=False, captions=False, cards=False, overrides=None):
     executable = find_ffmpeg()
     output = output.resolve()
     temp_output = output.with_name(f".shorts-{uuid.uuid4().hex}.mp4")
@@ -626,6 +579,7 @@ def render(output, key, scenes, media, seconds, report, provider="Pixabay", *,
                    - (index * seconds * FPS // count)) for index in range(count)]
     passages = scene_texts(script, len(scenes))
     overrides = overrides or {}
+    search_results = {}
     try:
         workspace = tempfile.TemporaryDirectory(prefix=".shorts-work-", dir=output.parent)
     except PermissionError:
@@ -640,52 +594,52 @@ def render(output, key, scenes, media, seconds, report, provider="Pixabay", *,
                 fixed_source = overrides.get((index, query, passage))
                 card = explanation_card(passage) if cards and not media and not fixed_source else None
                 if fixed_source:
-                    source = Path(fixed_source).resolve()
-                elif card:
-                    report(f"장면 {index + 1}/{len(scenes)} · 설명 카드")
-                    write_card(work / f"card-{index:02d}.ass", card, frames, motion)
-                    source = "color=c=0x0B1529:s=1080x1920:r=30"
+                    paths = [Path(path).resolve() for path in fixed_source]
+                    source = paths[0]
+                    sources.extend(f"장면 {index + 1} | {path.name} | 사용자가 CC0 또는 전 세계 퍼블릭 도메인 확인"
+                                   for path in paths)
                 elif media:
                     source = Path(media[index]).resolve()
-                else:
-                    choices = []
-                    if provider != "Wikimedia Commons":
-                        search = pixabay_candidates if provider == "Pixabay" else pexels_candidates
-                        choices = list(search(query, key, frames))
-                    if choices:
-                        choices.sort(key=lambda item: item[0]["id"] in used)
-                        source = work / "source.mp4"
-                        video = download_stock(choices, source, provider, query)
+                    sources.append(f"장면 {index + 1} | {source.name} | 사용자가 CC0 또는 전 세계 퍼블릭 도메인 확인")
+                elif not card:
+                    item = None
+                    for is_video in (True, False):
+                        cache_key = (query, is_video)
+                        try:
+                            if cache_key not in search_results:
+                                search_results[cache_key] = commons_media(query, video=is_video)
+                            choices = sorted(search_results[cache_key], key=lambda choice: choice[0]["id"] in used)
+                            if choices:
+                                source = work / ("source.webm" if is_video else "source.jpg")
+                                item = download_stock(choices, source, "Wikimedia Commons", query)
+                                break
+                        except RuntimeError:
+                            search_results.setdefault(cache_key, [])
+                    if item:
+                        used.add(item["id"])
+                        sources.append(" | ".join(part for part in (
+                            "Wikimedia Commons", item["title"], item["user"]["name"], item["url"],
+                            item["license"], item["license_url"], "세로 영상으로 편집",
+                        ) if part))
                     else:
-                        if provider == "Pixabay":
-                            choices = list(pixabay_photos(query, key))
-                        if not choices and (provider == "Wikimedia Commons" or commons_fallback):
-                            choices = commons_photos(query)
-                        if not choices:
-                            raise RuntimeError(f"‘{query}’ 영상과 사진이 없습니다. 장면 검색어를 바꿔 주세요.")
-                        choices.sort(key=lambda item: item[0]["id"] in used)
-                        source = work / "source.jpg"
-                        video = download_stock(choices, source, choices[0][0].get("provider", provider), query)
-                    used.add(video["id"])
-                    sources.append(" | ".join(part for part in (
-                        video.get("provider", provider), video.get("title", query),
-                        video.get("user", {}).get("name"), video.get("url"),
-                        video.get("license"), video.get("license_url"),
-                        "Adapted for a vertical video" if video.get("license") else None,
-                    ) if part))
-                still = not card and source.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"}
+                        card = ("핵심 내용", caption_lines(passage, 16)[:3] or [query])
                 if card:
-                    input_args = ["-f", "lavfi"]
-                elif still:
-                    input_args = ["-loop", "1", "-framerate", str(FPS)]
-                else:
-                    input_args = ["-stream_loop", "-1"]
+                    report(f"장면 {index + 1}/{len(scenes)} · 설명 카드")
+                    write_card(work / f"card-{index:02d}.ass", card, frames, motion)
                 segment = f"scene-{index:02d}.mp4"
                 if captions and passage:
                     write_subtitles(work / f"caption-{index:02d}.ass", passage, frames)
+                split = fixed_source and len(paths) > 1
+                still = not card and not split and source.suffix.lower() in STILL_SUFFIXES
+                video_filter = scene_filters(passage, frames, index, len(scenes),
+                                             motion and not split, captions, still, bool(card))
+                if split:
+                    input_args = split_inputs(paths, video_filter)
+                else:
+                    inputs = ["-f", "lavfi", "-i", "color=c=0x0B1529:s=1080x1920:r=30"] if card else media_input(source)
+                    input_args = [*inputs, "-map", "0:v:0", "-vf", video_filter]
                 ffmpeg(executable, [
-                    *input_args, "-i", str(source), "-map", "0:v:0", "-an",
-                    "-vf", scene_filters(passage, frames, index, len(scenes), motion, captions, still, bool(card)),
+                    *input_args, "-an",
                     "-frames:v", str(frames), "-c:v", "libx264", "-preset", "veryfast",
                     "-crf", "22",
                 ], work, output=work / segment)
@@ -695,9 +649,9 @@ def render(output, key, scenes, media, seconds, report, provider="Pixabay", *,
             ffmpeg(executable, ["-f", "concat", "-safe", "1", "-i", str(work / "join.txt"),
                                 "-c", "copy"], work, output=temp_output)
             os.replace(temp_output, output)
-            if sources:
-                credit = output.with_suffix(".sources.txt")
-                credit.write_text("Media sources\n\n" + "\n".join(sources) + "\n", encoding="utf-8")
+            credit = output.with_suffix(".sources.txt")
+            credit.write_text("미디어 출처\n\n" + ("\n".join(sources) if sources else "외부 미디어 사용 없음")
+                              + "\n", encoding="utf-8")
         except PermissionError:
             raise RuntimeError(
                 "파일을 저장할 권한이 없거나 기존 영상이 열려 있습니다. "
@@ -727,16 +681,7 @@ class App:
         ttk.Label(settings, text="영상 길이(초)").pack(side="left")
         self.seconds = tk.StringVar(value="45")
         ttk.Spinbox(settings, from_=5, to=59, width=5, textvariable=self.seconds).pack(side="left", padx=8)
-        self.provider = tk.StringVar(value="Pixabay")
-        source = ttk.Combobox(settings, state="readonly", width=19,
-                              textvariable=self.provider, values=("Pixabay", "Pexels", "Wikimedia Commons"))
-        source.pack(side="left")
-        source.bind("<<ComboboxSelected>>", self.source_changed)
-        ttk.Label(settings, text="API 키").pack(side="left", padx=(10, 4))
-        self.key = ttk.Entry(settings, show="*")
-        self.key.pack(side="left", fill="x", expand=True)
-        self.check = ttk.Button(settings, text="연결 확인", command=self.check_connection)
-        self.check.pack(side="left", padx=(8, 0))
+        ttk.Label(settings, text="자동 자료 · CC0 / 전 세계 퍼블릭 도메인").pack(side="left")
         ttk.Label(form, text="장면 계획 · 대본을 입력하면 자동 작성됩니다").pack(anchor="w", pady=(14, 0))
         self.plan = tk.Text(form, height=7, wrap="word", undo=True)
         self.plan.pack(fill="both", expand=True, pady=(4, 8))
@@ -748,22 +693,19 @@ class App:
         ttk.Button(actions, text="선택 지우기", command=self.clear_media).pack(side="left")
         self.go = ttk.Button(actions, text="MP4 만들기", command=self.start)
         self.go.pack(side="right")
-        self.media_label = ttk.Label(form, text="Pixabay 영상 검색 모드")
+        self.media_label = ttk.Label(form, text="CC0 · 퍼블릭 도메인 자료와 자체 설명 카드")
         self.media_label.pack(anchor="w", pady=(6, 0))
         options = ttk.Frame(form)
         options.pack(fill="x", pady=(8, 0))
         self.motion = tk.BooleanVar(value=True)
         self.captions = tk.BooleanVar(value=True)
         self.cards = tk.BooleanVar(value=True)
-        self.commons_fallback = tk.BooleanVar(value=True)
         ttk.Checkbutton(options, text="장면 효과·전환", variable=self.motion).pack(side="left")
         ttk.Checkbutton(options, text="대본 자막", variable=self.captions).pack(side="left", padx=12)
         ttk.Checkbutton(options, text="수식·설명 카드", variable=self.cards).pack(side="left")
         sources = ttk.Frame(form)
         sources.pack(fill="x", pady=(8, 0))
         ttk.Button(sources, text="장면별 자료 선택", command=self.edit_scene_media).pack(side="left")
-        ttk.Checkbutton(sources, text="자료가 없으면 위키미디어 사진 검색",
-                        variable=self.commons_fallback).pack(side="left", padx=12)
         self.status = ttk.Label(form, text="1080 × 1920 · 30 fps · 무음")
         self.status.pack(anchor="w", pady=(12, 0))
         self.restore_draft()
@@ -776,10 +718,11 @@ class App:
             saved = json.loads(self.draft.read_text(encoding="utf-8"))
             self.script.insert("1.0", saved["script"])
             self.seconds.set(saved["seconds"])
-            self.overrides = {(row["scene"], row["query"], row["passage"]): row["path"]
-                              for row in saved.get("scene_files", [])
-                              if isinstance(row, dict) and {"scene", "query", "passage", "path"} <= row.keys()
-                              and isinstance(row["path"], str) and Path(row["path"]).is_file()}
+            self.overrides = {(row["scene"], row["query"], row["passage"]): tuple(row["paths"])
+                              for row in saved.get("verified_scene_files", [])
+                              if isinstance(row, dict) and {"scene", "query", "passage", "paths"} <= row.keys()
+                              and isinstance(row["paths"], list) and 1 <= len(row["paths"]) <= 3
+                              and all(isinstance(path, str) and Path(path).is_file() for path in row["paths"])}
             self.update_plan()
         except (OSError, ValueError, KeyError, TypeError):
             pass
@@ -791,9 +734,9 @@ class App:
             with tempfile.NamedTemporaryFile(dir=self.draft.parent, mode="w", encoding="utf-8",
                                              delete=False) as file:
                 pending = Path(file.name)
-                scene_files = [{"scene": index, "query": query, "passage": passage, "path": path}
-                               for (index, query, passage), path in list(self.overrides.items())[-30:]]
-                json.dump({"script": script, "seconds": seconds, "scene_files": scene_files},
+                scene_files = [{"scene": index, "query": query, "passage": passage, "paths": paths}
+                               for (index, query, passage), paths in list(self.overrides.items())[-30:]]
+                json.dump({"script": script, "seconds": seconds, "verified_scene_files": scene_files},
                           file, ensure_ascii=False)
             try:
                 os.replace(pending, self.draft)
@@ -891,18 +834,21 @@ class App:
             ("영상과 사진", MEDIA_PATTERNS),
             ("모든 파일", "*.*"),
         ])
-        if selected:
+        if selected and self.confirm_media_license(self.root):
             self.media = selected
             self.media_label.config(text=f"내 파일 모드 · {len(selected)}개 선택됨")
 
+    def confirm_media_license(self, parent):
+        return messagebox.askyesno(
+            "자료 이용 조건 확인",
+            "선택한 모든 사진과 영상이 CC0 또는 전 세계 퍼블릭 도메인에 해당하나요? "
+            "원본의 이용 조건을 확인한 파일만 선택해 주세요.",
+            parent=parent,
+        )
+
     def clear_media(self):
         self.media = ()
-        self.media_label.config(text=f"{self.provider.get()} 영상 검색 모드")
-
-    def source_changed(self, _event):
-        self.key.delete(0, "end")
-        if not self.media:
-            self.clear_media()
+        self.media_label.config(text="CC0 · 퍼블릭 도메인 자료와 자체 설명 카드")
 
     def edit_scene_media(self):
         try:
@@ -935,16 +881,24 @@ class App:
             selected = choices.curselection()
             if selected:
                 index, query, passage = keys[selected[0]]
-                path = self.overrides.get(keys[selected[0]])
-                detail.config(text=f"{index + 1}. {passage or query}\n{path or '앱에서 자동 선택'}")
+                paths = self.overrides.get(keys[selected[0]], ())
+                names = " / ".join(Path(path).name for path in paths)
+                detail.config(text=f"{index + 1}. {passage or query}\n{names or '앱에서 자동 선택'}")
 
         def refresh(index=0):
             choices.delete(0, "end")
             for key in keys:
                 row, query, passage = key
-                path = self.overrides.get(key)
-                label = Path(path).name if path else (
-                    "설명 카드" if self.cards.get() and explanation_card(passage) else "자동 검색")
+                paths = self.overrides.get(key, ())
+                card = explanation_card(passage) if self.cards.get() else None
+                if len(paths) > 1:
+                    label = f"{len(paths)}분할"
+                elif paths:
+                    label = Path(paths[0]).name
+                elif card and len(card) == 3:
+                    label = f"{len(card[1])}분할 설명"
+                else:
+                    label = "설명 카드" if card else "자동 검색"
                 choices.insert("end", f"{row + 1}. {query} · {label}")
             choices.selection_set(index)
             choices.see(index)
@@ -954,9 +908,12 @@ class App:
             selected = choices.curselection()
             if not selected:
                 return
-            file = filedialog.askopenfilename(parent=window, filetypes=[("영상과 사진", MEDIA_PATTERNS)])
-            if file:
-                self.overrides[keys[selected[0]]] = file
+            files = filedialog.askopenfilenames(parent=window, filetypes=[("영상과 사진", MEDIA_PATTERNS)])
+            if len(files) > 3:
+                messagebox.showerror("장면별 자료", "한 장면에는 최대 세 파일을 선택할 수 있습니다.", parent=window)
+                return
+            if files and self.confirm_media_license(window):
+                self.overrides[keys[selected[0]]] = files
                 self.save_draft()
                 refresh(selected[0])
 
@@ -967,53 +924,13 @@ class App:
                 self.save_draft()
                 refresh(selected[0])
 
-        def copy_image_prompt():
-            selected = choices.curselection()
-            if selected:
-                _, query, passage = keys[selected[0]]
-                prompt = ("다음 쇼츠 장면에 어울리는 세로 9:16 이미지 한 장을 만들어 줘. "
-                          "장면의 핵심을 보여주는 피사체 하나를 중심에 두고 화면 하단 25%는 "
-                          "자막을 놓기 좋게 단순하게 유지해 줘. 이미지에 글자나 워터마크를 넣지 마.\n"
-                          f"장면: {passage or query}\n시각적 소재: {query}")
-                self.root.clipboard_clear()
-                self.root.clipboard_append(prompt)
-                messagebox.showinfo("이미지 요청 복사 완료", "ChatGPT에 붙여 넣고 생성한 이미지를 "
-                                    "저장한 뒤 이 장면에 파일을 지정하세요.", parent=window)
-
         controls = ttk.Frame(body)
         controls.pack(fill="x")
-        ttk.Button(controls, text="사진·영상 지정", command=assign).pack(side="left")
+        ttk.Button(controls, text="사진·영상 1~3개 지정", command=assign).pack(side="left")
         ttk.Button(controls, text="자동 선택으로", command=clear).pack(side="left", padx=6)
-        ttk.Button(controls, text="AI 이미지 요청 복사", command=copy_image_prompt).pack(side="left")
         ttk.Button(controls, text="완료", command=window.destroy).pack(side="right")
         choices.bind("<<ListboxSelect>>", update_detail)
         refresh()
-
-    def check_connection(self):
-        key = self.key.get().strip()
-        provider = self.provider.get()
-        if not key and provider != "Wikimedia Commons":
-            messagebox.showerror("연결 확인", f"{provider} API 키를 먼저 입력해 주세요.")
-            return
-        self.check.config(state="disabled")
-
-        def worker():
-            try:
-                if provider == "Wikimedia Commons":
-                    commons_photos("waterfall")
-                elif provider == "Pixabay":
-                    pixabay_hits("nature", key, check_connection=True)
-                else:
-                    list(pexels_candidates("nature", key, FPS))
-            except Exception as error:
-                self.root.after(0, messagebox.showerror, "연결 확인 실패", str(error))
-            else:
-                self.root.after(0, messagebox.showinfo, "연결 확인 완료",
-                                f"{provider} 영상 검색 API에 연결했습니다.")
-            finally:
-                self.root.after(0, self.check.config, {"state": "normal"})
-
-        threading.Thread(target=worker, daemon=True).start()
 
     def start(self):
         try:
@@ -1021,8 +938,6 @@ class App:
             if self.pending_plan is not None:
                 self.update_plan()
             media = self.media
-            provider = self.provider.get()
-            key = self.key.get().strip()
             raw = self.plan.get("1.0", "end-1c").strip()
             if not media and not (script or raw):
                 raise ValueError("대본 또는 장면 계획을 입력해 주세요.")
@@ -1030,13 +945,7 @@ class App:
                 raise ValueError("선택한 파일 수를 줄이거나 영상 길이를 늘려 주세요.")
             scenes = [] if media else read_plan(raw or automatic_plan(script, seconds), seconds)
             motion, captions, cards = self.motion.get(), self.captions.get(), self.cards.get()
-            commons_fallback = self.commons_fallback.get()
             overrides = dict(self.overrides)
-            if scenes and not key and provider != "Wikimedia Commons" and not all(
-                (index, query, passage) in overrides or (cards and explanation_card(passage))
-                for index, ((query, _), passage) in enumerate(zip(scenes, scene_texts(script, len(scenes))))
-            ):
-                raise ValueError(f"영상이나 사진이 필요한 장면이 있습니다. {provider} API 키를 입력해 주세요.")
             self.save_draft()
         except ValueError as error:
             messagebox.showerror("입력 확인", str(error))
@@ -1053,9 +962,9 @@ class App:
 
         def worker():
             try:
-                render(Path(path), key, scenes, media, seconds, report, provider,
+                render(Path(path), scenes, media, seconds, report,
                        script=script, motion=motion, captions=captions, cards=cards,
-                       overrides=overrides, commons_fallback=commons_fallback)
+                       overrides=overrides)
             except Exception as error:
                 report("제작 중 오류가 발생했습니다.")
                 self.root.after(0, messagebox.showerror, "제작 오류", str(error))
