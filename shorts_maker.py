@@ -6,14 +6,17 @@ import os
 from pathlib import Path
 import re
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 import threading
+import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
+from contextlib import closing
 import unicodedata
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import urlencode, urlsplit, urlunsplit
 from urllib.request import Request, urlopen
 import uuid
 
@@ -24,6 +27,7 @@ MEDIA_PATTERNS = "*.mp4 *.mov *.mkv *.webm *.jpg *.jpeg *.png *.webp"
 STILL_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp"}
 WIKIMEDIA_AGENT = "ShortsMaker/1.0 (https://github.com/bsw0131/movie)"
 WIKIMEDIA_MEDIA_HOSTS = {"upload.wikimedia.org", "thumb.wikimedia.org"}
+PIXABAY_LICENSE = "https://pixabay.com/service/license-summary/"
 OLLAMA_MODEL = "qwen3:4b"
 APP_DATA = Path(os.getenv("LOCALAPPDATA") or tempfile.gettempdir()) / "ShortsMaker"
 VISUAL_KEYWORDS = (
@@ -224,9 +228,19 @@ def write_subtitles(path, passage, frames):
     path.write_text(SUBTITLE_STYLES + "\n".join(events) + "\n", encoding="utf-8")
 
 
-def explanation_card(text):
-    if re.search(r"리만\s*가설", text) and re.search(r"제타|영점|실수부|가설이란", text):
-        return "리만 가설", ["Re(s) = 1/2", "자명하지 않은 영점은", "이 직선 위에 있다는 가설"], "riemann"
+def explanation_card(text, context=""):
+    riemann = bool(re.search(r"리만\s*(?:가설|제타)|리만은", text + " " + context))
+    if riemann and re.search(r"1859|리만은", text) and re.search(r"소수|분포|제시", text):
+        return "1859년, 리만의 질문", ["π(x) = x 이하의 소수 개수", "작은 수부터 소수가 어떻게 늘어날까?"], "primes"
+    if riemann and re.search(r"제타|영점|실수부|가설이란", text):
+        if re.search(r"확인|계산|검증|조건을 만족", text):
+            return "영점의 계산 검증", ["Re(s) = 1/2", "계산으로 확인한 영점은", "이 직선 위에 있습니다"], "riemann"
+        return "리만 가설의 임계선", ["Re(s) = 1/2", "자명하지 않은 영점은", "이 직선 위에 있다는 가설"], "riemann"
+    graph = re.search(r"\by\s*=\s*((?:sin\s*\(x\)|cos\s*\(x\)|[0-9xX.\s+\-−*^²]+))", text, re.IGNORECASE)
+    if graph:
+        formula = graph[1].strip().rstrip(".").lower().replace("²", "^2").replace("−", "-")
+        if function_model(formula) is not None:
+            return "함수의 그래프", ["y = " + formula.replace("^2", "²")], "function"
     equation = re.search(r"\d+(?:\.\d+)?\s*[×÷+−=*/-]\s*\d+(?:\.\d+)?\s*=\s*-?\d+(?:\.\d+)?", text)
     if equation:
         formula = caption_lines(equation[0].replace("*", "×").replace("/", "÷"), 20)
@@ -258,6 +272,43 @@ def explanation_card(text):
     if comparison:
         return "두 가지 비교", list(comparison.groups()), "compare"
     return None
+
+
+def function_model(formula):
+    compact = formula.replace(" ", "").replace("*", "")
+    if compact == "sin(x)":
+        return math.sin
+    if compact == "cos(x)":
+        return math.cos
+    terms = re.findall(r"[+-]?[^+-]+", compact)
+    if not terms or len(terms) > 3 or "".join(terms) != compact:
+        return None
+    coefficients = [0, 0, 0]
+    for term in terms:
+        match = re.fullmatch(r"([+-]?)(\d{1,3}(?:\.\d{1,3})?)?(x(?:\^2)?)?", term)
+        if not match or not (match[2] or match[3]):
+            return None
+        power = {None: 0, "x": 1, "x^2": 2}[match[3]]
+        coefficients[power] += (-1 if match[1] == "-" else 1) * float(match[2] or 1)
+    a, b, c = coefficients
+    return lambda x: a + b * x + c * x * x
+
+
+def fallback_card(passage, query, context):
+    text = re.sub(r"^(?:하지만|놀랍게도|그런데|여러분|예를 들어|지금까지)\s*[,，]?\s*", "", passage)
+    for pattern, title in (
+        (r"영점.*(?:검증|확인)|(?:검증|확인).*영점", "영점의 계산 검증"),
+        (r"소수.*분포", "소수의 분포"),
+        (r"증명|아직.*풀", "아직 남은 증명"),
+        (r"영점", "제타 함수의 영점" if "리만" in context else "함수의 영점"),
+        (r"공개키|비밀키", "암호화와 복호화"),
+    ):
+        if re.search(pattern, text):
+            break
+    else:
+        words = re.findall(r"[가-힣A-Za-z0-9]+", text or query)
+        title = " ".join(words[:3])[:18].rstrip()
+    return title or query, caption_lines(text, 16)[:3] or [query]
 
 
 def polygon(points):
@@ -348,13 +399,41 @@ def write_card(path, card, frames, motion):
                          (x, y + 17), (x - 4, y + 4), (x - 17, y), (x - 4, y - 4)])
         draw(shape, "E8F4FF", start=start, end=min(frames, start + 12), tags=r"\fad(70,220)")
 
-    draw(rectangle(64, 395, 980, 1280), "E8DF80")
-    draw(rectangle(68, 399, 976, 1276), "4A2E16")
-    text(525, 83, title, color="E8DF80")
     after_title = window // 5
     reveal_mark = window * 3 // 5
     formula = lines[0] if variant == "riemann" else (
         " ".join(lines) if title.endswith("예시") and "=" in " ".join(lines) else None)
+    compact = not variant and not formula and title != "소수란?"
+    if compact:
+        headline_y = 666 - (len(lines) - 1) * 25
+        width = min(916, max(448, max(caption_width(value) for value in [title, *lines]) + 106))
+        left, right = 522 - width // 2, 522 + width // 2
+        top, bottom = headline_y - 96, 845 + (len(lines) - 1) * 58 + 90
+    else:
+        headline_y, left, right, top, bottom = 525, 64, 980, 395, 1280
+    draw(rectangle(left, top, right, bottom), "E8DF80")
+    draw(rectangle(left + 4, top + 4, right - 4, bottom - 4), "4A2E16")
+    text(headline_y, 78 if compact else 83, title, color="E8DF80")
+
+    def plot(points, x_ticks, y_ticks):
+        x_lo, x_hi = x_ticks[0], x_ticks[-1]
+        y_lo, y_hi = y_ticks[0], y_ticks[-1]
+
+        def coord(x, y):
+            return (206 + 616 * (x - x_lo) / (x_hi - x_lo),
+                    953 - 278 * (y - y_lo) / (y_hi - y_lo))
+
+        for tick in x_ticks:
+            x, y = coord(tick, y_lo)
+            draw(rectangle(x, 675, x + 2, y), "786A5A", start=after_title)
+            text(990, 32, str(tick), x=round(x), start=after_title)
+        for tick in y_ticks:
+            x, y = coord(x_lo, tick)
+            draw(rectangle(x, y, 822, y + 2), "786A5A", start=after_title)
+            text(round(y), 32, str(tick), x=158, start=after_title)
+        for first, last in zip(points, points[1:]):
+            line = pencil_outline([coord(*first), coord(*last)], 5)
+            draw(line, "E8DF80", start=reveal_mark)
 
     if variant == "riemann":
         draw(rectangle(300, 770, 745, 773), "C4BCA5", start=after_title)
@@ -365,6 +444,23 @@ def write_card(path, card, frames, motion):
         text(956, 105, formula, start=after_title, type_on=True)
         for index, line in enumerate(lines[1:]):
             text(1082 + 83 * index, 66, line, start=reveal_mark)
+    elif variant == "primes":
+        points = [(0, 0)]
+        count = 0
+        for n in range(2, 31):
+            if all(n % divisor for divisor in range(2, math.isqrt(n) + 1)):
+                points.extend([(n, count), (n, count + 1)])
+                count += 1
+        points.append((30, count))
+        plot(points, [0, 10, 20, 30], [0, 5, 10])
+        text(1075, 69, lines[0], start=after_title, type_on=True)
+        text(1180, 53, lines[1], start=reveal_mark)
+    elif variant == "function":
+        model = function_model(lines[0].partition("=")[2].strip().replace("²", "^2"))
+        points = [(i / 15, model(i / 15)) for i in range(-45, 46)]
+        extent = max(1, math.ceil(max(abs(y) for _, y in points)))
+        plot(points, [-3, -2, -1, 0, 1, 2, 3], [-extent, 0, extent])
+        text(1110, 100, lines[0], start=after_title, type_on=True)
     elif variant in {"compare", "steps"}:
         for index, line in enumerate(lines):
             start = after_title + index * window // max(1, len(lines) * 2)
@@ -399,12 +495,12 @@ def write_card(path, card, frames, motion):
             sparkle(min(917, right + 20), y - 49, reveal_mark + min(12, window))
     else:
         for index, line in enumerate(lines):
-            text(815 + round((index - (len(lines) - 1) / 2) * 117), 86, line,
+            text((845 if compact else 815) + round((index - (len(lines) - 1) / 2) * 117), 86, line,
                  start=after_title + index * window // 5)
         if title.endswith("란?"):
             radius = max(98, min(422, round(caption_width(title) * 83 / CAPTION_FONT_SIZE / 2) + 26))
             angles = [-1.7 + math.tau * 1.02 * step / 54 for step in range(55)]
-            ring = [(522 + radius * math.cos(angle), 525 + 72 * math.sin(angle)) for angle in angles]
+            ring = [(522 + radius * math.cos(angle), headline_y + 72 * math.sin(angle)) for angle in angles]
             trace(ring, after_title, 18)
         if title == "소수란?":
             for left, right, label in ((203, 452, "1"), (592, 841, "자기 자신")):
@@ -524,6 +620,62 @@ def subject_match(query, title):
     return len(matched) >= math.ceil(len(requested) * 0.8)
 
 
+def pixabay_media(query, key, *, video=False):
+    if not subject_terms(query):
+        return []
+    cache_key = ("video:" if video else "photo:") + query
+    APP_DATA.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(APP_DATA / "licensed_pixabay.sqlite3")) as db, db:
+        db.execute("CREATE TABLE IF NOT EXISTS media (query TEXT PRIMARY KEY, expires REAL, hits TEXT)")
+        cached = db.execute("SELECT hits FROM media WHERE query=? AND expires>?",
+                            (cache_key, time.time())).fetchone()
+        if cached:
+            hits = json.loads(cached[0])
+        else:
+            params = {"key": key, "q": query[:100], "safesearch": "true", "per_page": 18,
+                      "lang": "ko" if re.search(r"[가-힣]", query) else "en"}
+            if not video:
+                params["image_type"] = "photo"
+            endpoint = "https://pixabay.com/api/videos/" if video else "https://pixabay.com/api/"
+            try:
+                hits = get_json(Request(endpoint + "?" + urlencode(params), headers={
+                    "User-Agent": "ShortsMaker/1.0", "Accept": "application/json",
+                }))["hits"]
+            except HTTPError as error:
+                error.close()
+                if error.code in {400, 401, 403}:
+                    raise ValueError(f"Pixabay가 검색 요청을 거부했습니다 (HTTP {error.code}). API 키를 확인해 주세요.") from None
+                raise RuntimeError(f"Pixabay 검색 오류 (HTTP {error.code})") from None
+            except (URLError, TimeoutError, KeyError, ValueError):
+                raise RuntimeError("Pixabay 검색에 연결하지 못했습니다.") from None
+            db.execute("DELETE FROM media WHERE expires<=?", (time.time(),))
+            db.execute("INSERT OR REPLACE INTO media VALUES (?,?,?)",
+                       (cache_key, time.time() + 86400, json.dumps(hits)))
+    matches = []
+    for hit in hits:
+        tags = hit.get("tags", "")
+        if not subject_match(query, tags):
+            continue
+        page_url = hit.get("pageURL", "")
+        if urlsplit(page_url).scheme != "https" or urlsplit(page_url).hostname != "pixabay.com":
+            continue
+        if video:
+            files = sorted(hit.get("videos", {}).values(), key=lambda item: (
+                item.get("height", 0) < item.get("width", 0),
+                abs(item.get("height", 0) - 1920)))
+            urls = [item["url"] for item in files if item.get("url") and 0 < (item.get("size") or 0) <= MAX_CLIP_BYTES]
+        else:
+            urls = [hit[field] for field in ("largeImageURL", "webformatURL") if hit.get(field)]
+        urls = [url for url in urls if urlsplit(url).scheme == "https"
+                and urlsplit(url).hostname in {"pixabay.com", "cdn.pixabay.com"}]
+        if urls:
+            item = {"id": f"pixabay-{video}-{hit['id']}", "title": tags, "url": page_url,
+                    "user": {"name": hit.get("user", "")}, "license": "Pixabay Content License",
+                    "license_url": PIXABAY_LICENSE, "provider": "Pixabay", "alternate_urls": urls[1:]}
+            matches.append((item, urls[0]))
+    return matches
+
+
 def commons_media(query, *, video=False):
     if not subject_terms(query):
         return []
@@ -591,6 +743,8 @@ def commons_media(query, *, video=False):
 def download(url, path):
     parts = urlsplit(url)
     photo = path.suffix.lower() == ".jpg"
+    if not photo and parts.hostname == "cdn.pixabay.com" and not parts.query:
+        url = urlunsplit(parts._replace(query="download=1"))
     request = Request(url, headers={"User-Agent": WIKIMEDIA_AGENT if parts.hostname in WIKIMEDIA_MEDIA_HOSTS
                                     else "ShortsMaker/1.0",
                                     "Accept": ("image/*" if photo else "video/*")
@@ -685,7 +839,7 @@ def split_inputs(paths, final_filter):
 
 
 def render(output, scenes, media, seconds, report, *,
-           script="", motion=False, captions=False, cards=False, overrides=None):
+           script="", motion=False, captions=False, cards=False, overrides=None, pixabay_key=""):
     executable = find_ffmpeg()
     output = output.resolve()
     temp_output = output.with_name(f".shorts-{uuid.uuid4().hex}.mp4")
@@ -710,7 +864,7 @@ def render(output, scenes, media, seconds, report, *,
             for index, ((query, frames), passage) in enumerate(zip(scenes, passages)):
                 report(f"장면 {index + 1}/{len(scenes)} 처리 중" + (f" · {query}" if query else ""))
                 fixed_source = overrides.get((index, query, passage))
-                card = explanation_card(passage) if cards and not media and not fixed_source else None
+                card = explanation_card(passage, script) if cards and not media and not fixed_source else None
                 if fixed_source:
                     paths = [Path(path).resolve() for path in fixed_source]
                     source = paths[0]
@@ -721,26 +875,31 @@ def render(output, scenes, media, seconds, report, *,
                     sources.append(f"장면 {index + 1} | {source.name} | 사용자가 CC0 또는 전 세계 퍼블릭 도메인 확인")
                 elif not card:
                     item = None
-                    for is_video in (True, False):
-                        cache_key = (query, is_video)
+                    routes = [("Wikimedia Commons", True), ("Wikimedia Commons", False)]
+                    if pixabay_key:
+                        routes = [("Pixabay", True), ("Pixabay", False), *routes]
+                    for provider, is_video in routes:
+                        cache_key = (provider, query, is_video)
                         try:
                             if cache_key not in search_results:
-                                search_results[cache_key] = commons_media(query, video=is_video)
+                                search_results[cache_key] = (pixabay_media(query, pixabay_key, video=is_video)
+                                                             if provider == "Pixabay"
+                                                             else commons_media(query, video=is_video))
                             choices = sorted(search_results[cache_key], key=lambda choice: choice[0]["id"] in used)
                             if choices:
                                 source = work / ("source.webm" if is_video else "source.jpg")
-                                item = download_stock(choices, source, "Wikimedia Commons", query)
+                                item = download_stock(choices, source, provider, query)
                                 break
                         except RuntimeError:
                             search_results.setdefault(cache_key, [])
                     if item:
                         used.add(item["id"])
                         sources.append(" | ".join(part for part in (
-                            "Wikimedia Commons", item["title"], item["user"]["name"], item["url"],
+                            item.get("provider", "Wikimedia Commons"), item["title"], item["user"]["name"], item["url"],
                             item["license"], item["license_url"], "세로 영상으로 편집",
                         ) if part))
                     else:
-                        card = ("핵심 내용", caption_lines(passage, 16)[:3] or [query])
+                        card = fallback_card(passage, query, script)
                 if card:
                     report(f"장면 {index + 1}/{len(scenes)} · 설명 카드")
                     write_card(work / f"card-{index:02d}.ass", card, frames, motion)
@@ -824,6 +983,11 @@ class App:
         sources = ttk.Frame(form)
         sources.pack(fill="x", pady=(8, 0))
         ttk.Button(sources, text="장면별 자료 선택", command=self.edit_scene_media).pack(side="left")
+        self.use_pixabay = tk.BooleanVar(value=False)
+        ttk.Checkbutton(sources, text="Pixabay 무료 자료 포함", variable=self.use_pixabay,
+                        command=self.change_pixabay).pack(side="left", padx=(12, 6))
+        self.pixabay_key = ttk.Entry(sources, width=19, show="*", state="disabled")
+        self.pixabay_key.pack(side="left", fill="x", expand=True)
         self.status = ttk.Label(form, text="1080 × 1920 · 30 fps · 무음")
         self.status.pack(anchor="w", pady=(12, 0))
         self.restore_draft()
@@ -966,7 +1130,14 @@ class App:
 
     def clear_media(self):
         self.media = ()
-        self.media_label.config(text="CC0 · 퍼블릭 도메인 자료와 자체 설명 카드")
+        self.change_pixabay()
+
+    def change_pixabay(self):
+        enabled = self.use_pixabay.get()
+        self.pixabay_key.config(state="normal" if enabled else "disabled")
+        if not self.media:
+            self.media_label.config(text=("Pixabay 이용 조건이 적용되는 자료도 검색합니다. 키를 입력하세요."
+                                          if enabled else "CC0 · 퍼블릭 도메인 자료와 자체 설명 카드"))
 
     def edit_scene_media(self):
         try:
@@ -1008,7 +1179,7 @@ class App:
             for key in keys:
                 row, query, passage = key
                 paths = self.overrides.get(key, ())
-                card = explanation_card(passage) if self.cards.get() else None
+                card = explanation_card(passage, script) if self.cards.get() else None
                 if len(paths) > 1:
                     label = f"{len(paths)}분할"
                 elif paths:
@@ -1064,6 +1235,12 @@ class App:
             scenes = [] if media else read_plan(raw or automatic_plan(script, seconds), seconds)
             motion, captions, cards = self.motion.get(), self.captions.get(), self.cards.get()
             overrides = dict(self.overrides)
+            pixabay_key = self.pixabay_key.get().strip() if self.use_pixabay.get() and not media else ""
+            if self.use_pixabay.get() and not media and (not pixabay_key or any(
+                    char.isspace() for char in pixabay_key) or "://" in pixabay_key or "key=" in pixabay_key):
+                raise ValueError("Pixabay API 키 값만 입력해 주세요.")
+            if pixabay_key and not (len(scenes) > 1 or (captions and script)):
+                raise ValueError("Pixabay 자료는 편집한 영상에 사용해 주세요. 대본 자막이나 다른 장면을 추가하세요.")
             self.save_draft()
         except ValueError as error:
             messagebox.showerror("입력 확인", str(error))
@@ -1082,7 +1259,7 @@ class App:
             try:
                 render(Path(path), scenes, media, seconds, report,
                        script=script, motion=motion, captions=captions, cards=cards,
-                       overrides=overrides)
+                       overrides=overrides, pixabay_key=pixabay_key)
             except Exception as error:
                 report("제작 중 오류가 발생했습니다.")
                 self.root.after(0, messagebox.showerror, "제작 오류", str(error))
