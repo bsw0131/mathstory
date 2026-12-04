@@ -54,18 +54,31 @@ def prompt_for(script, seconds):
     return f"{PLAN_INSTRUCTIONS}\nTotal: {seconds} seconds.\nScript:\n{script}"
 
 
+def script_lines(script):
+    return [line.strip() for line in re.split(r"\n+|(?<=[.!?。])\s+", script)
+            if line.strip() and not re.fullmatch(r"(?:유튜브\s*)?쇼츠\s*대본(?:\s*[|｜].*)?", line.strip())]
+
+
+def scene_texts(script, count):
+    lines = script_lines(script)
+    if not lines:
+        return [""] * count
+    if len(lines) < count:
+        words = " ".join(lines).split()
+        if len(words) >= count:
+            lines = words
+    return [" ".join(lines[index * len(lines) // count:(index + 1) * len(lines) // count])
+            for index in range(count)]
+
+
 def automatic_plan(script, seconds):
-    lines = [line.strip() for line in re.split(r"\n+|(?<=[.!?。])\s+", script)
-             if line.strip()]
+    lines = script_lines(script)
     if not lines:
         raise ValueError("대본을 먼저 입력해 주세요.")
     count = min(len(lines), max(1, min(10, round(seconds / 7))))
     scenes = []
     seen = set()
-    for index in range(count):
-        start = index * len(lines) // count
-        stop = (index + 1) * len(lines) // count
-        passage = " ".join(lines[start:stop])
+    for passage in scene_texts(script, count):
         text = passage.lower()
         possible = []
         for keywords, query in VISUAL_KEYWORDS:
@@ -87,6 +100,100 @@ def automatic_plan(script, seconds):
     timed = read_plan(json.dumps({"scenes": scenes}), seconds)
     return json.dumps({"scenes": [{"query": query, "seconds": round(frames / FPS, 3)}
                                    for query, frames in timed]}, indent=2, ensure_ascii=False)
+
+
+EMPHASIS = re.compile(r"RSA|소인수분해|비밀번호|공개키|비밀키|개인정보|소수|보안|\d+(?:\.\d+)?(?:초|분|%|배|개)?",
+                      flags=re.IGNORECASE)
+SUBTITLE_STYLES = """[Script Info]
+ScriptType: v4.00+
+PlayResX: 1080
+PlayResY: 1920
+WrapStyle: 2
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Caption,Malgun Gothic,62,&H00FFFFFF,&H00FFFFFF,&H00101824,&H80101824,-1,0,0,0,100,100,0,0,1,6,2,2,100,132,300,1
+Style: Question,Malgun Gothic,64,&H00FFFFFF,&H00FFFFFF,&H00101824,&H80101824,-1,0,0,0,100,100,0,0,1,6,2,8,100,132,255,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+"""
+
+
+def caption_lines(text, width=13):
+    lines = []
+    line = ""
+    for word in text.split():
+        for offset in range(0, len(word), width):
+            piece = word[offset:offset + width]
+            if line and len(line) + 1 + len(piece) > width:
+                lines.append(line)
+                line = ""
+            line = f"{line} {piece}" if line else piece
+    if line:
+        lines.append(line)
+    return lines
+
+
+def subtitle_time(frames):
+    centiseconds = round(frames * 100 / FPS)
+    minutes, rest = divmod(centiseconds, 6000)
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}:{minutes:02d}:{rest // 100:02d}.{rest % 100:02d}"
+
+
+def write_subtitles(path, passage, frames, style):
+    cues = []
+    for sentence in script_lines(passage):
+        lines = caption_lines(sentence)
+        cues.extend(lines[index:index + 2] for index in range(0, len(lines), 2))
+    weights = [sum(len(line) for line in cue) for cue in cues]
+    total = sum(weights)
+    events = []
+    start = 0
+    for index, cue in enumerate(cues):
+        end = round(frames * sum(weights[:index + 1]) / total)
+        if end > start:
+            safe = [line.translate(str.maketrans({"\\": "＼", "{": "｛", "}": "｝"})) for line in cue]
+            marked = [EMPHASIS.sub(lambda match: r"{\c&H70E9FF&}" + match[0] + r"{\c}", line)
+                      for line in safe]
+            events.append(f"Dialogue: 0,{subtitle_time(start)},{subtitle_time(end)},"
+                          f"{style},,0,0,0,," + r"\N".join(marked))
+        start = end
+    path.write_text(SUBTITLE_STYLES + "\n".join(events) + "\n", encoding="utf-8")
+
+
+def scene_filters(passage, frames, index, count, motion, captions, still=False):
+    filters = ["scale=1080:1920:force_original_aspect_ratio=increase:force_divisible_by=2",
+               "crop=1080:1920", "setsar=1", "fps=30"]
+    question = "?" in passage or "？" in passage
+    numerical = bool(re.search(r"\d", passage))
+    progress = f"min(on/{max(1, frames - 1)},1)"
+    if motion:
+        if question:
+            zoom = "1+0.09*min(on/10,1)"
+            x = "(iw-iw/zoom)/2"
+        elif numerical or EMPHASIS.search(passage):
+            zoom = f"1+0.10*{progress}"
+            x = "(iw-iw/zoom)/2"
+        else:
+            zoom = "1.07"
+            x = f"(iw-iw/zoom)*{progress}" if index % 2 == 0 else f"(iw-iw/zoom)*(1-{progress})"
+        filters.append(f"zoompan=z='{zoom}':x='{x}':y='(ih-ih/zoom)/2':d=1:s=1080x1920:fps=30")
+        if re.search(r"암호|보안|디지털|서버|RSA", passage, re.IGNORECASE):
+            filters.append("eq=contrast=1.08:saturation=0.88")
+        elif numerical:
+            filters.append("eq=contrast=1.06:saturation=1.10")
+        fade = min(6, frames // 5)
+        if fade:
+            color = "white" if index and numerical else "black"
+            filters.append(f"fade=t=in:s=0:n={fade}:color={color}")
+            if index < count - 1 or still:
+                filters.append(f"fade=t=out:s={frames-fade}:n={fade}")
+    if captions and passage:
+        filters.append(f"ass=caption-{index:02d}.ass")
+    filters.extend(["setsar=1", "format=yuv420p"])
+    return ",".join(filters)
 
 
 def read_plan(raw, seconds):
@@ -161,22 +268,27 @@ def pexels_candidates(query, key, frames):
             yield video, best["link"]
 
 
-def pixabay_hits(query, key, *, check_connection=False):
+def pixabay_hits(query, key, *, check_connection=False, photos=False):
     if not key or any(char.isspace() for char in key) or "://" in key or "key=" in key:
         raise ValueError("Pixabay API 키 값만 붙여 넣어 주세요.")
     cache_dir = APP_DATA
     cache_dir.mkdir(parents=True, exist_ok=True)
+    cache_key = f"photo:{query}" if photos else query
     with closing(sqlite3.connect(cache_dir / "pixabay.sqlite3")) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS searches (query TEXT PRIMARY KEY, "
                    "expires REAL, hits TEXT)")
         cached = db.execute("SELECT hits FROM searches WHERE query=? AND expires>?",
-                            (query, time.time())).fetchone()
+                            (cache_key, time.time())).fetchone()
         if cached and not check_connection:
             return json.loads(cached[0])
         lang = "ko" if re.search(r"[가-힣]", query) else "en"
-        params = urlencode({"key": key, "q": query, "lang": lang, "safesearch": "true", "per_page": 20})
+        parameters = {"key": key, "q": query, "lang": lang, "safesearch": "true", "per_page": 20}
+        if photos:
+            parameters["image_type"] = "photo"
+        params = urlencode(parameters)
+        endpoint = "https://pixabay.com/api/" if photos else "https://pixabay.com/api/videos/"
         try:
-            request = Request(f"https://pixabay.com/api/videos/?{params}", headers={
+            request = Request(f"{endpoint}?{params}", headers={
                 "Accept": "application/json", "User-Agent": "ShortsMaker/1.0",
             })
             hits = get_json(request)["hits"]
@@ -202,7 +314,7 @@ def pixabay_hits(query, key, *, check_connection=False):
             raise RuntimeError("Pixabay에 접속할 수 없습니다. 인터넷 연결을 확인해 주세요.") from None
         db.execute("DELETE FROM searches WHERE expires<=?", (time.time(),))
         db.execute("INSERT OR REPLACE INTO searches VALUES (?, ?, ?)",
-                   (query, time.time() + 86400, json.dumps(hits)))
+                   (cache_key, time.time() + 86400, json.dumps(hits)))
         return hits
 
 
@@ -231,12 +343,26 @@ def pixabay_candidates(query, key, frames):
     return [(video, url) for _, _, video, url in candidates]
 
 
+def pixabay_photos(query, key):
+    hits = sorted(pixabay_hits(query, key, photos=True),
+                  key=lambda hit: hit.get("imageWidth", 0) > hit.get("imageHeight", 0))
+    for hit in hits:
+        urls = [url for field in ("largeImageURL", "webformatURL") if (url := hit.get(field))
+                and urlsplit(url).scheme == "https"
+                and urlsplit(url).hostname in {"pixabay.com", "cdn.pixabay.com"}]
+        if urls:
+            yield {"id": f"photo-{hit['id']}", "url": hit["pageURL"],
+                   "user": {"name": hit["user"]}, "alternate_urls": urls[1:]}, urls[0]
+
+
 def download(url, path):
     parts = urlsplit(url)
-    if parts.hostname == "cdn.pixabay.com" and not parts.query:
+    photo = path.suffix.lower() == ".jpg"
+    if not photo and parts.hostname == "cdn.pixabay.com" and not parts.query:
         url = urlunsplit(parts._replace(query="download=1"))
     request = Request(url, headers={"User-Agent": "ShortsMaker/1.0",
-                                    "Accept": "video/mp4,application/octet-stream;q=0.9"})
+                                    "Accept": ("image/*" if photo else "video/mp4")
+                                    + ",application/octet-stream;q=0.9"})
     with urlopen(request, timeout=20) as response:
         if response.headers.get_content_type() in {"text/html", "application/json"}:
             raise OSError("영상 파일 대신 웹페이지나 오류 응답을 받았습니다.")
@@ -305,7 +431,8 @@ def ffmpeg(executable, args, cwd, *, output=None):
         raise RuntimeError(f"영상 처리 오류\n{result.stderr[-1500:]}")
 
 
-def render(output, key, scenes, media, seconds, report, provider="Pixabay"):
+def render(output, key, scenes, media, seconds, report, provider="Pixabay", *,
+           script="", motion=False, captions=False):
     executable = find_ffmpeg()
     output = output.resolve()
     temp_output = output.with_name(f".shorts-{uuid.uuid4().hex}.mp4")
@@ -315,6 +442,7 @@ def render(output, key, scenes, media, seconds, report, provider="Pixabay"):
         count = min(len(media), seconds * 2)
         scenes = [("", ((index + 1) * seconds * FPS // count)
                    - (index * seconds * FPS // count)) for index in range(count)]
+    passages = scene_texts(script, len(scenes))
     try:
         workspace = tempfile.TemporaryDirectory(prefix=".shorts-work-", dir=output.parent)
     except PermissionError:
@@ -324,27 +452,36 @@ def render(output, key, scenes, media, seconds, report, provider="Pixabay"):
         try:
             temp_output.touch(exist_ok=False)
             concat = []
-            for index, (query, frames) in enumerate(scenes):
+            for index, ((query, frames), passage) in enumerate(zip(scenes, passages)):
                 report(f"장면 {index + 1}/{len(scenes)} 처리 중" + (f" · {query}" if query else ""))
                 if media:
                     source = Path(media[index]).resolve()
                 else:
                     search = pixabay_candidates if provider == "Pixabay" else pexels_candidates
                     choices = list(search(query, key, frames))
-                    if not choices:
+                    if choices:
+                        choices.sort(key=lambda item: item[0]["id"] in used)
+                        source = work / "source.mp4"
+                        video = download_stock(choices, source, provider, query)
+                    elif provider == "Pixabay":
+                        choices = sorted(pixabay_photos(query, key), key=lambda item: item[0]["id"] in used)
+                        if not choices:
+                            raise RuntimeError(f"‘{query}’ 영상과 사진이 없습니다. 장면 검색어를 바꿔 주세요.")
+                        source = work / "source.jpg"
+                        video = download_stock(choices, source, provider, query)
+                    else:
                         raise RuntimeError(f"‘{query}’ 영상이 없습니다. 장면 검색어를 바꿔 주세요.")
-                    choices.sort(key=lambda item: item[0]["id"] in used)
-                    source = work / "source.mp4"
-                    video = download_stock(choices, source, provider, query)
                     used.add(video["id"])
                     sources.append((query, video.get("url", ""), video.get("user", {}).get("name", "")))
                 still = source.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"}
                 input_args = ["-loop", "1", "-framerate", str(FPS)] if still else ["-stream_loop", "-1"]
                 segment = f"scene-{index:02d}.mp4"
+                if captions and passage:
+                    style = "Question" if "?" in passage or "？" in passage else "Caption"
+                    write_subtitles(work / f"caption-{index:02d}.ass", passage, frames, style)
                 ffmpeg(executable, [
                     *input_args, "-i", str(source), "-map", "0:v:0", "-an",
-                    "-vf", "scale=1080:1920:force_original_aspect_ratio=increase:force_divisible_by=2,"
-                    "crop=1080:1920,setsar=1,fps=30,format=yuv420p",
+                    "-vf", scene_filters(passage, frames, index, len(scenes), motion, captions, still),
                     "-frames:v", str(frames), "-c:v", "libx264", "-preset", "veryfast",
                     "-crf", "22",
                 ], work, output=work / segment)
@@ -410,6 +547,12 @@ class App:
         self.go.pack(side="right")
         self.media_label = ttk.Label(form, text="Pixabay 영상 검색 모드")
         self.media_label.pack(anchor="w", pady=(6, 0))
+        options = ttk.Frame(form)
+        options.pack(fill="x", pady=(8, 0))
+        self.motion = tk.BooleanVar(value=True)
+        self.captions = tk.BooleanVar(value=True)
+        ttk.Checkbutton(options, text="장면 효과·전환", variable=self.motion).pack(side="left")
+        ttk.Checkbutton(options, text="대본 자막", variable=self.captions).pack(side="left", padx=12)
         self.status = ttk.Label(form, text="1080 × 1920 · 30 fps · 무음")
         self.status.pack(anchor="w", pady=(12, 0))
         self.restore_draft()
@@ -581,6 +724,7 @@ class App:
             if len(media) > seconds * 2:
                 raise ValueError("선택한 파일 수를 줄이거나 영상 길이를 늘려 주세요.")
             scenes = [] if media else read_plan(raw or automatic_plan(script, seconds), seconds)
+            motion, captions = self.motion.get(), self.captions.get()
             self.save_draft()
         except ValueError as error:
             messagebox.showerror("입력 확인", str(error))
@@ -597,7 +741,8 @@ class App:
 
         def worker():
             try:
-                render(Path(path), key, scenes, media, seconds, report, provider)
+                render(Path(path), key, scenes, media, seconds, report, provider,
+                       script=script, motion=motion, captions=captions)
             except Exception as error:
                 report("제작 중 오류가 발생했습니다.")
                 self.root.after(0, messagebox.showerror, "제작 오류", str(error))
