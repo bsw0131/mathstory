@@ -155,6 +155,10 @@ CAPTION_FONT_SIZE = 76
 CAPTION_CENTER = 1470
 CAPTION_LINE_HEIGHT = 91
 CAPTION_MAX_WIDTH = 840
+PAPER_WHITE = "F5F6F8"
+WARM_ORANGE = "409FFF"
+MUTED_LABEL = "B8BEC8"
+CHART_GRID = "3E3834"
 
 
 def caption_width(text):
@@ -246,16 +250,29 @@ def write_headline(path, title, frames, *, media):
         backdrop = rectangle(0, 0, 1080, strip_bottom)
         events.append(f"Dialogue: 0,{start},{end},Caption,,0,0,0,," +
                       r"{\an7\pos(0,0)\p1\bord0\shad0\c&H120E0C&\alpha&H18&}" + backdrop)
-    accent = re.compile(r"\d[\d,.]*(?:\s*(?:억|만\s*원|만|원|년|개|%|배))?|리만\s*가설|RSA|소수|수학|함수|그래프|암호|비교",
+    accent = re.compile(r"\d[\d,]*(?:\.\d+)?(?:\s*(?:억|만\s*원|만|원|년|개|%|배))?|리만\s*가설|RSA|소수|수학|함수|그래프|암호|비교",
                         re.IGNORECASE)
-    painted = False
+    marks = [(index, match) for index, row in enumerate(rows) for match in accent.finditer(ass_text(row))]
+
+    def headline_weight(mark):
+        index, match = mark
+        token = match[0]
+        if re.search(r"억|만\s*원|원|%|배", token):
+            value = float(re.sub(r"[,\s]", "", re.match(r"[\d,.]+", token)[0]))
+            return (3, value * (100000000 if "억" in token else 10000 if "만" in token else 1), index)
+        if token[0].isdigit():
+            return (1, 0, index)
+        return (2, 0, index)
+
+    primary = max(marks, key=headline_weight, default=None)
     for index, row in enumerate(rows):
         value = ass_text(row)
-        if not painted and (match := accent.search(value)):
-            value = value[:match.start()] + r"{\c&H55B9FF&}" + match[0] + r"{\c&HFFFFFF&}" + value[match.end():]
-            painted = True
+        if primary and index == primary[0]:
+            match = primary[1]
+            value = (value[:match.start()] + fr"{{\c&H{WARM_ORANGE}&}}" + match[0]
+                     + fr"{{\c&H{PAPER_WHITE}&}}" + value[match.end():])
         y = 185 + round((index - (len(rows) - 1) / 2) * (max_size + 15))
-        tags = fr"{{\an5\pos(522,{y})\fs{max_size}\bord1\shad0\c&HFFFFFF&}}"
+        tags = fr"{{\an5\pos(522,{y})\fs{max_size}\bord1\shad0\c&H{PAPER_WHITE}&}}"
         events.append(f"Dialogue: 1,{start},{end},Caption,,0,0,0,," + tags + value)
     path.write_text(SUBTITLE_STYLES + "\n".join(events) + "\n", encoding="utf-8")
 
@@ -293,7 +310,7 @@ def write_subtitles(path, passage, frames):
 def explanation_card(text, context=""):
     riemann = bool(re.search(r"리만\s*(?:가설|제타)|리만은", text + " " + context))
     if riemann and re.search(r"1859|리만은", text) and re.search(r"소수|분포|제시", text):
-        return "1859년, 리만의 질문", ["π(x) = x 이하의 소수 개수", "작은 수부터 소수가 어떻게 늘어날까?"], "primes"
+        return "1859년, 리만의 질문", ["π(x) = x 이하의 소수 개수"], "primes"
     if riemann and re.search(r"제타|영점|실수부|가설이란", text):
         if re.search(r"확인|계산|검증|조건을 만족", text):
             return "영점의 계산 검증", ["Re(s) = 1/2", "계산으로 확인한 영점은", "이 직선 위에 있습니다"], "riemann"
@@ -312,7 +329,7 @@ def explanation_card(text, context=""):
     monthly = re.search(r"(?:매달|매월|한 달에)\s*(\d[\d,.]*(?:\s*만)?\s*원)", text)
     if monthly:
         years = re.search(r"(\d{1,3})\s*년\s*(?:동안|간)", text)
-        return "매달 넣는 금액", [monthly[1], f"매달 × {years[1]}년" if years else "월 기준"], "monthly"
+        return "매달 넣는 금액", [monthly[1], *([f"매달 × {years[1]}년"] if years else [])], "monthly"
     equation = re.search(r"\d+(?:\.\d+)?\s*[×÷+−=*/-]\s*\d+(?:\.\d+)?\s*=\s*-?\d+(?:\.\d+)?", text)
     if equation:
         formula = caption_lines(equation[0].replace("*", "×").replace("/", "÷"), 20)
@@ -421,7 +438,7 @@ def write_card(path, card, frames, motion):
     title, lines = card[:2]
     variant = card[2] if len(card) == 3 else None
     # Keep the reveal short so the completed card remains readable for most of the scene.
-    window = min(30, frames // 4) if motion else 0
+    window = min(36, frames // 4) if motion else 0
     events = []
 
     def emit(layer, start, end, event):
@@ -431,17 +448,20 @@ def write_card(path, card, frames, motion):
     def draw(shape, color, *, start=0, end=frames, tags=""):
         emit(1, start, end, fr"{{\an7\pos(0,0)\p1\bord0\shad0\c&H{color}&{tags}}}" + shape)
 
-    def text(y, size, value, *, x=522, color="FFFFFF", start=0, type_on=False):
+    def text(y, size, value, *, x=522, color=PAPER_WHITE, start=0, type_on=False, accent=None):
         full = ass_text(value)
         size = min(size, int(size * 822 / max(822, caption_width(value) * size / CAPTION_FONT_SIZE)))
         tags = fr"{{\an5\pos({x},{y})\fs{size}\bord0\shad0\c&H{color}&}}"
-        duration = min(12, window // 2) if type_on and len(value) <= 26 else 0
+        duration = min(14, window // 2) if type_on and len(value) <= 26 else 0
         if duration:
             for step in range(duration):
                 count = math.ceil((step + 1) * len(full) / duration)
                 reveal = tags + full[:count] + r"{\alpha&HFF&}" + full[count:]
                 emit(2, start + step, start + step + 1, reveal)
-        fade = r"{\fad(120,0)}" if window and not duration else ""
+        if accent and (offset := full.find(ass_text(accent))) >= 0:
+            end = offset + len(ass_text(accent))
+            full = full[:offset] + fr"{{\c&H{WARM_ORANGE}&}}" + full[offset:end] + fr"{{\c&H{color}&}}" + full[end:]
+        fade = r"{\fad(140,0)}" if window and not duration else ""
         emit(2, start + duration, frames, tags + fade + full)
 
     def trace(vertices, start, steps):
@@ -482,29 +502,42 @@ def write_card(path, card, frames, motion):
         left, right = 522 - width // 2, 522 + width // 2
         top, bottom = headline_y - 96, 845 + (len(lines) - 1) * 58 + 90
         draw(rectangle(left, top, right, bottom), "211C18")
-        draw(rectangle(left, top, left + 6, bottom), "55B9FF")
+        draw(rectangle(left, top, left + 6, bottom), WARM_ORANGE)
     else:
         headline_y = 525
-    text(headline_y, 67 if compact else 65, title, color="D9D6D2")
+    text(headline_y, 72 if compact else 67, title)
 
     def icon(kind, center_x=522, center_y=621):
         shapes = {
-            "calendar": [((-47, -34, 47, 40), "FFFFFF"), ((-47, -34, 47, -10), "55B9FF"),
+            "calendar": [((-47, -34, 47, 40), PAPER_WHITE), ((-47, -34, 47, -10), WARM_ORANGE),
                          ((-25, -45, -14, -19), "88705F"), ((14, -45, 25, -19), "88705F"),
-                         ((-23, 5, -6, 22), "55B9FF"), ((6, 5, 23, 22), "C7B6A9")],
-            "bars": [((-43, 4, -22, 38), "B6A393"), ((-11, -14, 10, 38), "55B9FF"),
-                     ((21, -35, 42, 38), "55B9FF")],
-            "grid": [((x, y, x + 13, y + 13), "55B9FF")
+                         ((-23, 5, -6, 22), WARM_ORANGE), ((6, 5, 23, 22), MUTED_LABEL)],
+            "bars": [((-43, 4, -22, 38), MUTED_LABEL), ((-11, -14, 10, 38), WARM_ORANGE),
+                     ((21, -35, 42, 38), WARM_ORANGE)],
+            "grid": [((x, y, x + 13, y + 13), WARM_ORANGE)
                      for y in (-23, -4, 15) for x in (-25, -6, 13)],
-            "lock": [((-33, -1, 34, 40), "55B9FF"), ((-24, -28, -15, 0), "CEC5BD"),
+            "lock": [((-33, -1, 34, 40), WARM_ORANGE), ((-24, -28, -15, 0), "CEC5BD"),
                      ((15, -28, 24, 0), "CEC5BD"), ((-20, -37, 20, -27), "CEC5BD"),
                      ((-4, 10, 4, 28), "30231B")],
         }[kind]
         speed = min(8, window // 2)
         for index, ((left, top, right, bottom), color) in enumerate(shapes):
-            start = after_title + index * speed // max(1, len(shapes))
-            draw(rectangle(center_x + left, center_y + top, center_x + right, center_y + bottom),
-                 color, start=start, tags=r"\fad(100,0)" if speed else "")
+            delay = index * speed // max(1, len(shapes)) if kind in {"grid", "bars"} else 0
+            start = after_title + delay
+            if kind == "calendar" and speed:
+                for step in range(speed):
+                    lift = round(32 * (1 - (step + 1) / speed) ** 2)
+                    draw(rectangle(center_x + left, center_y + top + lift, center_x + right, center_y + bottom + lift),
+                         color, start=start + step, end=start + step + 1)
+                start += speed
+            if kind == "bars" and speed:
+                for step in range(speed):
+                    rising = bottom - round((bottom - top) * (step + 1) / speed)
+                    draw(rectangle(center_x + left, center_y + rising, center_x + right, center_y + bottom),
+                         color, start=start + step, end=start + step + 1)
+                start += speed
+            draw(rectangle(center_x + left, center_y + top, center_x + right, center_y + bottom), color,
+                 start=start, tags=r"\fad(95,0)" if speed and kind in {"grid", "lock"} else "")
 
     def plot(points, x_ticks, y_ticks):
         x_lo, x_hi = x_ticks[0], x_ticks[-1]
@@ -516,23 +549,27 @@ def write_card(path, card, frames, motion):
 
         for tick in x_ticks:
             x, y = coord(tick, y_lo)
-            draw(rectangle(x, 675, x + 2, y), "786A5A", start=after_title)
-            text(990, 32, str(tick), x=round(x), start=after_title)
+            draw(rectangle(x, 675, x + 2, y), CHART_GRID, start=after_title)
+            text(990, 38, str(tick), x=round(x), color=MUTED_LABEL, start=after_title)
         for tick in y_ticks:
             x, y = coord(x_lo, tick)
-            draw(rectangle(x, y, 822, y + 2), "786A5A", start=after_title)
-            text(round(y), 32, str(tick), x=158, start=after_title)
-        for index, (first, last) in enumerate(zip(points, points[1:])):
-            line = pencil_outline([coord(*first), coord(*last)], 5)
-            draw(line, "55B9FF", start=after_title + index * window // max(1, len(points)))
+            draw(rectangle(x, y, 822, y + 2), CHART_GRID, start=after_title)
+            text(round(y), 38, str(tick), x=155, color=MUTED_LABEL, start=after_title)
+        line = pencil_outline([coord(*point) for point in points], 6)
+        draw(line, WARM_ORANGE, start=after_title, tags=(
+            fr"\clip(196,650,206,971)\t(0,{round(window * 1000 / FPS)},\clip(196,650,834,971))"
+            if window else ""
+        ))
 
     if variant == "riemann":
         draw(rectangle(300, 770, 745, 773), "C4BCA5", start=after_title)
         draw(rectangle(399, 642, 402, 904), "C4BCA5", start=after_title)
-        draw(rectangle(543, 640, 550, 900), "E8DF80", start=reveal_mark)
-        text(735, 34, "허수부", x=318, start=after_title)
-        text(808, 34, "실수부", x=708, start=after_title)
-        text(956, 105, formula, start=after_title, type_on=True)
+        draw(rectangle(543, 640, 550, 900), WARM_ORANGE, start=reveal_mark,
+             tags=(fr"\clip(539,900,554,901)\t(0,{round(window * 20)},\clip(539,638,554,901))"
+                   if window else ""))
+        text(735, 40, "허수부", x=318, color=MUTED_LABEL, start=after_title)
+        text(808, 40, "실수부", x=708, color=MUTED_LABEL, start=after_title)
+        text(956, 105, formula, color=WARM_ORANGE, start=after_title, type_on=True)
         for index, line in enumerate(lines[1:]):
             text(1082 + 83 * index, 66, line, start=reveal_mark)
     elif variant == "primes":
@@ -544,14 +581,13 @@ def write_card(path, card, frames, motion):
                 count += 1
         points.append((30, count))
         plot(points, [0, 10, 20, 30], [0, 5, 10])
-        text(1075, 69, lines[0], start=after_title, type_on=True)
-        text(1180, 53, lines[1], start=reveal_mark)
+        text(1092, 69, lines[0], start=after_title, type_on=True)
     elif variant == "function":
         model = function_model(lines[0].partition("=")[2].strip().replace("²", "^2"))
         points = [(i / 15, model(i / 15)) for i in range(-45, 46)]
         extent = max(1, math.ceil(max(abs(y) for _, y in points)))
         plot(points, [-3, -2, -1, 0, 1, 2, 3], [-extent, 0, extent])
-        text(1110, 100, lines[0], start=after_title, type_on=True)
+        text(1110, 100, lines[0], color=WARM_ORANGE, start=after_title, type_on=True)
     elif variant == "bars":
         icon("bars")
         largest = max(float(amount) for _, amount, _ in lines)
@@ -559,9 +595,9 @@ def write_card(path, card, frames, motion):
             x = 285 + round(index * 490 / max(1, len(lines) - 1))
             base = 1060
             height = round(285 * float(amount) / largest)
-            start = after_title + index * window // 6
-            steps = min(9, window // 2)
-            color = "55B9FF" if float(amount) == largest else "B7A18F"
+            start = after_title + index * window // 4
+            steps = min(12, window // 2)
+            color = WARM_ORANGE if float(amount) == largest else MUTED_LABEL
             if height:
                 for step in range(steps):
                     current = round(height * (1 - (1 - (step + 1) / steps) ** 2))
@@ -574,27 +610,28 @@ def write_card(path, card, frames, motion):
             text(base - height - 35, label_size, value, x=x, color=color,
                  start=start + steps)
             for row, label in enumerate(caption_lines(name, 5 if len(lines) == 4 else 8)):
-                text(1118 + row * 44, 38, label, x=x, start=start)
-        draw(rectangle(184, 1060, 860, 1063), "75645B", start=after_title)
+                text(1118 + row * 44, 42, label, x=x, start=start)
+        draw(rectangle(184, 1060, 860, 1063), CHART_GRID, start=after_title)
     elif variant == "monthly":
         icon("calendar", center_y=676)
-        text(900, 148, lines[0], color="55B9FF", start=after_title + window // 3, type_on=True)
-        text(1060, 63, lines[1], color="D9D6D2", start=reveal_mark)
+        text(900, 148, lines[0], color=WARM_ORANGE, start=after_title + window // 3, type_on=True)
+        if len(lines) > 1:
+            text(1060, 63, lines[1], color=MUTED_LABEL, start=reveal_mark)
     elif variant in {"compare", "steps"}:
         if "키" in title:
             icon("lock")
         for index, line in enumerate(lines):
             start = after_title + index * window // max(1, len(lines) * 2)
             y = 835 + round((index - (len(lines) - 1) / 2) * 164)
-            draw(rectangle(111, y - 66, 932, y + 66), "654329", start=start)
-            text(y, 48, str(index + 1), x=195, color="55B9FF", start=start)
-            text(y, 80, line, x=552, start=start)
+            draw(rectangle(111, y - 66, 932, y + 66), "26211D", start=start)
+            text(y, 48, str(index + 1), x=195, color=WARM_ORANGE, start=start)
+            outcome = line.partition("→")[2].strip() or None
+            text(y, 80, line, x=552, start=start, accent=outcome)
         if variant == "compare":
             radius = 34
             tips = [(830 + radius * math.sin(math.tau * i / 5),
                      523 - radius * math.cos(math.tau * i / 5)) for i in (0, 2, 4, 1, 3, 0)]
             trace(tips, reveal_mark, 15)
-            text(1130, 47, "각 항목의 역할을 비교해 보세요", color="E8DF80", start=reveal_mark)
     elif formula:
         factors = re.fullmatch(r"(\d+)\s*×\s*(\d+)\s*=\s*\d+", formula)
         if factors and all(1 <= int(value) <= 14 for value in factors.groups()):
@@ -604,13 +641,13 @@ def write_card(path, card, frames, motion):
             for row in range(rows):
                 for col in range(cols):
                     x, y = left + col * space, top + row * space
-                    draw(rectangle(x - 5, y - 5, x + 5, y + 5), "55B9FF",
+                    draw(rectangle(x - 5, y - 5, x + 5, y + 5), WARM_ORANGE,
                          start=after_title + row * window // max(1, rows * 2))
-            text(1170, 63, f"{rows}줄에 {cols}개씩 배열", color="D9D6D2", start=reveal_mark)
+            text(1170, 63, f"{rows}줄에 {cols}개씩 배열", color=MUTED_LABEL, start=reveal_mark)
         else:
             icon("grid")
         y = 1005 if factors else 835
-        text(y, 158, formula, color="55B9FF", start=after_title, type_on=True)
+        text(y, 158, formula, color=WARM_ORANGE, start=after_title, type_on=True)
         width = min(816, round(caption_width(formula) * 158 / CAPTION_FONT_SIZE))
         left, right, line_y = 522 - width // 2, 522 + width // 2, y + 85
         trace([(left, line_y + 2), (522, line_y - 2), (right, line_y)], reveal_mark, 12)
@@ -627,9 +664,8 @@ def write_card(path, card, frames, motion):
             trace(ring, after_title, 18)
         if title == "소수란?":
             for left, right, label in ((203, 452, "1"), (592, 841, "자기 자신")):
-                draw(rectangle(left, 1007, right, 1103), "654329", start=reveal_mark)
-                text(1054, 60, label, x=(left + right) // 2, color="E8DF80", start=reveal_mark)
-            text(1157, 50, "서로 다른 두 약수", start=reveal_mark)
+                draw(rectangle(left, 1007, right, 1103), "26211D", start=reveal_mark)
+                text(1054, 60, label, x=(left + right) // 2, color=WARM_ORANGE, start=reveal_mark)
     path.write_text(SUBTITLE_STYLES + "\n".join(events) + "\n", encoding="utf-8")
 
 
