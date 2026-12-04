@@ -113,7 +113,6 @@ WrapStyle: 2
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Caption,Malgun Gothic,62,&H00FFFFFF,&H00FFFFFF,&H00101824,&H80101824,-1,0,0,0,100,100,0,0,1,6,2,2,100,132,300,1
-Style: Question,Malgun Gothic,64,&H00FFFFFF,&H00FFFFFF,&H00101824,&H80101824,-1,0,0,0,100,100,0,0,1,6,2,8,100,132,255,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -142,7 +141,11 @@ def subtitle_time(frames):
     return f"{hours}:{minutes:02d}:{rest // 100:02d}.{rest % 100:02d}"
 
 
-def write_subtitles(path, passage, frames, style):
+def ass_text(text):
+    return text.translate(str.maketrans({"\\": "＼", "{": "｛", "}": "｝"}))
+
+
+def write_subtitles(path, passage, frames):
     cues = []
     for sentence in script_lines(passage):
         lines = caption_lines(sentence)
@@ -154,22 +157,78 @@ def write_subtitles(path, passage, frames, style):
     for index, cue in enumerate(cues):
         end = round(frames * sum(weights[:index + 1]) / total)
         if end > start:
-            safe = [line.translate(str.maketrans({"\\": "＼", "{": "｛", "}": "｝"})) for line in cue]
+            safe = [ass_text(line) for line in cue]
             marked = [EMPHASIS.sub(lambda match: r"{\c&H70E9FF&}" + match[0] + r"{\c}", line)
                       for line in safe]
             events.append(f"Dialogue: 0,{subtitle_time(start)},{subtitle_time(end)},"
-                          f"{style},,0,0,0,," + r"\N".join(marked))
+                          r"Caption,,0,0,0,,{\an5\pos(522,1510)}" + r"\N".join(marked))
         start = end
     path.write_text(SUBTITLE_STYLES + "\n".join(events) + "\n", encoding="utf-8")
 
 
-def scene_filters(passage, frames, index, count, motion, captions, still=False):
+def explanation_card(text):
+    equation = re.search(r"\d+(?:\.\d+)?\s*[×÷+−=*/-]\s*\d+(?:\.\d+)?\s*=\s*-?\d+(?:\.\d+)?", text)
+    if equation:
+        formula = caption_lines(equation[0].replace("*", "×").replace("/", "÷"), 20)
+        return "계산 예시", formula
+    arithmetic = re.search(
+        r"(\d+(?:\.\d+)?)(?:과|와|에|에서|을|를)\s*(\d+(?:\.\d+)?)(?:을|를|으로|로)?\s*"
+        r"(곱하면|더하면|나누면|빼면)\s*(-?\d+(?:\.\d+)?)", text)
+    if arithmetic:
+        a, b, verb, result = arithmetic.groups()
+        label, sign = {"곱하면": ("곱셈 예시", "×"), "더하면": ("덧셈 예시", "+"),
+                       "나누면": ("나눗셈 예시", "÷"), "빼면": ("뺄셈 예시", "−")}[verb]
+        return label, [f"{a} {sign} {b} = {result}"]
+    if "공개키" in text and "비밀키" in text and re.search(r"암호화|복호화", text):
+        return "RSA의 키 역할", ["공개키  →  암호화", "비밀키  →  복호화"]
+    if "소인수분해" in text and re.search(r"곱|어렵|rsa", text, re.IGNORECASE):
+        return "RSA의 수학적 원리", ["소수 두 개 → 곱하기", "곱 → 두 소수 찾기"]
+    if "소수" in text and "자기 자신" in text and "나누" in text:
+        return "소수란?", ["약수가 1과 자기 자신", "두 개뿐인 자연수"]
+    definition = re.search(r"(?:^|[.!?]\s+)([가-힣A-Za-z][가-힣A-Za-z0-9 ·-]{0,14})란\s+([^.!?。]+)", text)
+    if definition:
+        title, body = definition.groups()
+        if len(body) <= 50:
+            return title.strip() + "란?", caption_lines(body, 16)
+    return None
+
+
+def write_card(path, card, frames, motion):
+    title, lines = card
+    end = subtitle_time(frames)
+    intro = r"\fad(150,120)" if motion else ""
+    border = r"{\an7\pos(0,0)\p1\bord0\shad0\c&HE8DF80&" + intro + "}"
+    fill = r"{\an7\pos(0,0)\p1\bord0\shad0\c&H4A2E16&" + intro + "}"
+    box = ("m 116 594 l 928 594 b 950 594 968 612 968 634 l 968 1130 "
+           "b 968 1152 950 1170 928 1170 l 116 1170 b 94 1170 76 1152 76 1130 "
+           "l 76 634 b 76 612 94 594 116 594")
+    inner = ("m 116 598 l 928 598 b 948 598 964 614 964 634 l 964 1130 "
+             "b 964 1150 948 1166 928 1166 l 116 1166 b 96 1166 80 1150 80 1130 "
+             "l 80 634 b 80 614 96 598 116 598")
+    events = [(0, border + box), (1, fill + inner)]
+    elements = [(705, 54, title, "E8DF80")]
+    for index, line in enumerate(lines):
+        units = sum(0.52 if char.isascii() else 1 for char in line)
+        font = min(132 if len(lines) == 1 else 76, int(780 / max(1, units)))
+        elements.append((920 + round((index - (len(lines) - 1) / 2) * 105), font, line, "FFFFFF"))
+    for y, font, text, color in elements:
+        tags = fr"{{\an5\pos(522,{y})\fs{font}\bord0\shad0\c&H{color}&{intro}}}"
+        events.append((2, tags + ass_text(text)))
+    path.write_text(SUBTITLE_STYLES + "\n".join(
+        f"Dialogue: {layer},0:00:00.00,{end},Caption,,0,0,0,,{event}"
+        for layer, event in events
+    ) + "\n", encoding="utf-8")
+
+
+def scene_filters(passage, frames, index, count, motion, captions, still=False, card=False):
     filters = ["scale=1080:1920:force_original_aspect_ratio=increase:force_divisible_by=2",
                "crop=1080:1920", "setsar=1", "fps=30"]
     question = "?" in passage or "？" in passage
     numerical = bool(re.search(r"\d", passage))
     progress = f"min(on/{max(1, frames - 1)},1)"
-    if motion:
+    if card:
+        filters.extend(["drawgrid=w=90:h=90:t=2:c=white@0.08", f"ass=card-{index:02d}.ass"])
+    elif motion:
         if question:
             zoom = "1+0.09*min(on/10,1)"
             x = "(iw-iw/zoom)/2"
@@ -432,7 +491,7 @@ def ffmpeg(executable, args, cwd, *, output=None):
 
 
 def render(output, key, scenes, media, seconds, report, provider="Pixabay", *,
-           script="", motion=False, captions=False):
+           script="", motion=False, captions=False, cards=False):
     executable = find_ffmpeg()
     output = output.resolve()
     temp_output = output.with_name(f".shorts-{uuid.uuid4().hex}.mp4")
@@ -454,7 +513,12 @@ def render(output, key, scenes, media, seconds, report, provider="Pixabay", *,
             concat = []
             for index, ((query, frames), passage) in enumerate(zip(scenes, passages)):
                 report(f"장면 {index + 1}/{len(scenes)} 처리 중" + (f" · {query}" if query else ""))
-                if media:
+                card = explanation_card(passage) if cards and not media else None
+                if card:
+                    report(f"장면 {index + 1}/{len(scenes)} · 설명 카드")
+                    write_card(work / f"card-{index:02d}.ass", card, frames, motion)
+                    source = "color=c=0x0B1529:s=1080x1920:r=30"
+                elif media:
                     source = Path(media[index]).resolve()
                 else:
                     search = pixabay_candidates if provider == "Pixabay" else pexels_candidates
@@ -473,15 +537,19 @@ def render(output, key, scenes, media, seconds, report, provider="Pixabay", *,
                         raise RuntimeError(f"‘{query}’ 영상이 없습니다. 장면 검색어를 바꿔 주세요.")
                     used.add(video["id"])
                     sources.append((query, video.get("url", ""), video.get("user", {}).get("name", "")))
-                still = source.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"}
-                input_args = ["-loop", "1", "-framerate", str(FPS)] if still else ["-stream_loop", "-1"]
+                still = not card and source.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"}
+                if card:
+                    input_args = ["-f", "lavfi"]
+                elif still:
+                    input_args = ["-loop", "1", "-framerate", str(FPS)]
+                else:
+                    input_args = ["-stream_loop", "-1"]
                 segment = f"scene-{index:02d}.mp4"
                 if captions and passage:
-                    style = "Question" if "?" in passage or "？" in passage else "Caption"
-                    write_subtitles(work / f"caption-{index:02d}.ass", passage, frames, style)
+                    write_subtitles(work / f"caption-{index:02d}.ass", passage, frames)
                 ffmpeg(executable, [
                     *input_args, "-i", str(source), "-map", "0:v:0", "-an",
-                    "-vf", scene_filters(passage, frames, index, len(scenes), motion, captions, still),
+                    "-vf", scene_filters(passage, frames, index, len(scenes), motion, captions, still, bool(card)),
                     "-frames:v", str(frames), "-c:v", "libx264", "-preset", "veryfast",
                     "-crf", "22",
                 ], work, output=work / segment)
@@ -551,8 +619,10 @@ class App:
         options.pack(fill="x", pady=(8, 0))
         self.motion = tk.BooleanVar(value=True)
         self.captions = tk.BooleanVar(value=True)
+        self.cards = tk.BooleanVar(value=True)
         ttk.Checkbutton(options, text="장면 효과·전환", variable=self.motion).pack(side="left")
         ttk.Checkbutton(options, text="대본 자막", variable=self.captions).pack(side="left", padx=12)
+        ttk.Checkbutton(options, text="수식·설명 카드", variable=self.cards).pack(side="left")
         self.status = ttk.Label(form, text="1080 × 1920 · 30 fps · 무음")
         self.status.pack(anchor="w", pady=(12, 0))
         self.restore_draft()
@@ -719,12 +789,16 @@ class App:
             provider = self.provider.get()
             key = self.key.get().strip()
             raw = self.plan.get("1.0", "end-1c").strip()
-            if not media and (not key or not (script or raw)):
-                raise ValueError(f"{provider} API 키와 대본 또는 장면 JSON을 입력해 주세요.")
+            if not media and not (script or raw):
+                raise ValueError("대본 또는 장면 계획을 입력해 주세요.")
             if len(media) > seconds * 2:
                 raise ValueError("선택한 파일 수를 줄이거나 영상 길이를 늘려 주세요.")
             scenes = [] if media else read_plan(raw or automatic_plan(script, seconds), seconds)
-            motion, captions = self.motion.get(), self.captions.get()
+            motion, captions, cards = self.motion.get(), self.captions.get(), self.cards.get()
+            if scenes and not key and (not cards or not all(
+                explanation_card(passage) for passage in scene_texts(script, len(scenes))
+            )):
+                raise ValueError(f"영상이나 사진이 필요한 장면이 있습니다. {provider} API 키를 입력해 주세요.")
             self.save_draft()
         except ValueError as error:
             messagebox.showerror("입력 확인", str(error))
@@ -742,7 +816,7 @@ class App:
         def worker():
             try:
                 render(Path(path), key, scenes, media, seconds, report, provider,
-                       script=script, motion=motion, captions=captions)
+                       script=script, motion=motion, captions=captions, cards=cards)
             except Exception as error:
                 report("제작 중 오류가 발생했습니다.")
                 self.root.after(0, messagebox.showerror, "제작 오류", str(error))
