@@ -288,12 +288,19 @@ def find_ffmpeg():
         raise RuntimeError("FFmpeg 설치가 필요합니다. 함께 제공된 실행 파일로 시작해 주세요.") from None
 
 
-def ffmpeg(executable, args, cwd):
-    result = subprocess.run(
-        [executable, "-hide_banner", "-loglevel", "error", "-nostdin", "-y", *args],
-        cwd=cwd, capture_output=True, encoding="utf-8", errors="replace",
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    )
+def ffmpeg(executable, args, cwd, *, output=None):
+    command = [executable, "-hide_banner", "-loglevel", "error", "-nostdin", "-y", *args]
+    options = {"cwd": cwd, "stderr": subprocess.PIPE, "encoding": "utf-8",
+               "errors": "replace", "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
+    if output is None:
+        result = subprocess.run(command, stdout=subprocess.DEVNULL, **options)
+    else:
+        # Python opens the output. FFmpeg only writes to its inherited standard output.
+        with output.open("wb") as stream:
+            result = subprocess.run([
+                *command, "-f", "mp4", "-movflags", "+empty_moov+frag_keyframe+default_base_moof",
+                "pipe:1",
+            ], stdout=stream, **options)
     if result.returncode:
         raise RuntimeError(f"영상 처리 오류\n{result.stderr[-1500:]}")
 
@@ -309,10 +316,9 @@ def render(output, key, scenes, media, seconds, report, provider="Pixabay"):
         scenes = [("", ((index + 1) * seconds * FPS // count)
                    - (index * seconds * FPS // count)) for index in range(count)]
     try:
-        APP_DATA.mkdir(parents=True, exist_ok=True)
-        workspace = tempfile.TemporaryDirectory(prefix="render-", dir=APP_DATA)
+        workspace = tempfile.TemporaryDirectory(prefix=".shorts-work-", dir=output.parent)
     except PermissionError:
-        raise RuntimeError("쇼츠 앱의 로컬 작업 폴더에 쓸 수 없습니다.") from None
+        raise RuntimeError("선택한 저장 폴더에 작업 파일을 만들 수 없습니다.") from None
     with workspace as temp:
         work = Path(temp)
         try:
@@ -340,15 +346,13 @@ def render(output, key, scenes, media, seconds, report, provider="Pixabay"):
                     "-vf", "scale=1080:1920:force_original_aspect_ratio=increase:force_divisible_by=2,"
                     "crop=1080:1920,setsar=1,fps=30,format=yuv420p",
                     "-frames:v", str(frames), "-c:v", "libx264", "-preset", "veryfast",
-                    "-crf", "22", str(work / segment),
-                ], work)
+                    "-crf", "22",
+                ], work, output=work / segment)
                 concat.append(f"file '{segment}'")
             (work / "join.txt").write_text("\n".join(concat) + "\n", encoding="utf-8")
             report("MP4 저장 중")
-            finished = work / "finished.mp4"
             ffmpeg(executable, ["-f", "concat", "-safe", "1", "-i", str(work / "join.txt"),
-                                "-c", "copy", "-movflags", "+faststart", str(finished)], work)
-            shutil.copyfile(finished, temp_output)
+                                "-c", "copy"], work, output=temp_output)
             os.replace(temp_output, output)
             if sources:
                 credit = output.with_suffix(".sources.txt")
