@@ -20,6 +20,8 @@ from urllib.parse import urlencode, urlsplit, urlunsplit
 from urllib.request import Request, urlopen
 import uuid
 
+from shorts_timing import align_script, focus_frame, spoken_characters, transcribe_narration
+
 
 FPS = 30
 MAX_CLIP_BYTES = 180 * 1024 * 1024
@@ -321,7 +323,7 @@ def write_headline(path, title, frames, *, media):
     path.write_text(SUBTITLE_STYLES + "\n".join(events) + "\n", encoding="utf-8")
 
 
-def write_subtitles(path, passage, frames):
+def write_subtitles(path, passage, frames, spoken_ranges=None):
     cues = subtitle_cues(passage)
     if len(cues) > frames:
         raise ValueError("이 장면에 자막을 모두 표시하기에는 시간이 너무 짧습니다. 영상 길이를 늘려 주세요.")
@@ -333,6 +335,10 @@ def write_subtitles(path, passage, frames):
     start = 0
     for index, (cue, size) in enumerate(cues):
         end = minimum * (index + 1) + round(variable * sum(weights[:index + 1]) / max(1, total))
+        if spoken_ranges is not None:
+            if spoken_ranges[index] is None:
+                continue
+            start, end = spoken_ranges[index]
         if end > start:
             timing = f"{subtitle_time(start)},{subtitle_time(end)},Caption,,0,0,0,,"
             half_width = round(max(caption_width(line) for line in cue) * size / CAPTION_FONT_SIZE / 2) + 22
@@ -463,6 +469,16 @@ def fallback_card(passage, query, context):
     return title, lines
 
 
+def scene_card(passage, script, edit):
+    concept = edit.get("concept", "").strip()
+    if concept:
+        whole = explanation_card(concept, script)
+        return whole or ("", wrap_complete_sentence(concept))
+    # A single interpretable event gets the frame. Narration still uses the complete passage.
+    return next((card for sentence in script_lines(passage)
+                 if (card := explanation_card(sentence, script))), None) or explanation_card(passage, script)
+
+
 def polygon(points):
     coords = [f"{round(x)} {round(y)}" for x, y in points]
     return f"m {coords[0]} l " + " ".join(coords[1:])
@@ -497,7 +513,7 @@ def pencil_outline(points, width, offset=0):
     return polygon(sides[0] + sides[1][::-1])
 
 
-def write_card(path, card, frames, motion):
+def write_card(path, card, frames, motion, *, heading=None, focus_at=None):
     title, lines = card[:2]
     variant = card[2] if len(card) == 3 else None
     # Keep the reveal short so the completed card remains readable for most of the scene.
@@ -555,14 +571,15 @@ def write_card(path, card, frames, motion):
         draw(shape, "E8F4FF", start=start, end=min(frames, start + 12), tags=r"\fad(70,220)")
 
     after_title = window // 5
-    reveal_mark = window * 3 // 5
+    reveal_mark = window * 3 // 5 if not window or focus_at is None else min(
+        max(after_title, focus_at), max(after_title, frames - 12))
     formula = lines[0] if variant == "riemann" else (
         " ".join(lines) if (title.endswith("예시") or title == "곱에서 두 소수 찾기")
         and "=" in " ".join(lines) else None)
     compact = not variant and not formula and title != "소수란?"
     if compact:
         headline_y = (850 if not lines else 666 - (len(lines) - 1) * 25)
-        width = min(916, max(448, max(caption_width(value) for value in [title, *lines]) + 106))
+        width = min(916, max(448, max(caption_width(value) for value in [heading or title, *lines]) + 106))
         left, right = 522 - width // 2, 522 + width // 2
         top = headline_y - 96 if title else 845 - (len(lines) - 1) * 58 - 90
         bottom = headline_y + 96 if not lines else 845 + (len(lines) - 1) * 58 + 90
@@ -570,8 +587,8 @@ def write_card(path, card, frames, motion):
         draw(rectangle(left, top, left + 6, bottom), WARM_ORANGE)
     else:
         headline_y = 525
-    if title:
-        text(headline_y, 72 if compact else 67, title)
+    if heading or title:
+        text(headline_y, 72 if compact else 67, heading or title)
 
     def icon(kind, center_x=522, center_y=621):
         shapes = {
@@ -680,14 +697,15 @@ def write_card(path, card, frames, motion):
         draw(rectangle(184, 1060, 860, 1063), CHART_GRID, start=after_title)
     elif variant == "monthly":
         icon("calendar", center_y=676)
-        text(900, 148, lines[0], color=WARM_ORANGE, start=after_title + window // 3, type_on=True)
+        text(900, 148, lines[0], color=WARM_ORANGE, start=max(after_title, reveal_mark - window // 3), type_on=True)
         if len(lines) > 1:
             text(1060, 63, lines[1], color=MUTED_LABEL, start=reveal_mark)
     elif variant in {"compare", "steps"}:
         if "키" in title:
             icon("lock")
         for index, line in enumerate(lines):
-            start = after_title + index * window // max(1, len(lines) * 2)
+            start = (reveal_mark if index == 1 and focus_at is not None and variant == "compare"
+                     else after_title + index * window // max(1, len(lines) * 2))
             y = 835 + round((index - (len(lines) - 1) / 2) * 164)
             draw(rectangle(111, y - 66, 932, y + 66), "26211D", start=start)
             text(y, 48, str(index + 1), x=195, color=WARM_ORANGE, start=start)
@@ -713,7 +731,8 @@ def write_card(path, card, frames, motion):
         else:
             icon("grid")
         y = 1005 if factors else 835
-        text(y, 158, formula, color=WARM_ORANGE, start=after_title, type_on=True)
+        text(y, 158, formula, color=WARM_ORANGE,
+             start=max(after_title, reveal_mark - window // 2), type_on=True)
         width = min(816, round(caption_width(formula) * 158 / CAPTION_FONT_SIZE))
         left, right, line_y = 522 - width // 2, 522 + width // 2, y + 85
         trace([(left, line_y + 2), (522, line_y - 2), (right, line_y)], reveal_mark, 12)
@@ -1065,9 +1084,27 @@ def split_inputs(paths, final_filter):
     return [*inputs, "-filter_complex", ";".join(layers), "-map", "[out]"]
 
 
+def scene_timeline(scenes, passages, edits, narration):
+    if narration:
+        _, words, duration = narration
+        cue_text = [[" ".join(lines) for lines, _ in subtitle_cues(passage)] for passage in passages]
+        return align_script(cue_text, words, duration, FPS)
+    result = []
+    offset = 0
+    for index, ((query, frames), passage) in enumerate(zip(scenes, passages)):
+        edit = edits.get((index, query, passage), {})
+        frames = round(edit["seconds"] * FPS) if edit.get("seconds") else frames
+        result.append({"frames": frames, "offset": offset})
+        offset += frames
+    if not 5 * FPS <= offset <= 59 * FPS:
+        raise ValueError("장면 길이의 합계를 5~59초로 맞춰 주세요.")
+    return result
+
+
 def render(output, scenes, media, seconds, report, *,
            script="", motion=False, captions=False, cards=False, overrides=None, pixabay_key="",
-           title=None):
+           title=None, edits=None, narration=None, include_voice=True, preview_index=None,
+           asset_cache=None, cache_dir=None):
     executable = find_ffmpeg()
     output = output.resolve()
     temp_output = output.with_name(f".shorts-{uuid.uuid4().hex}.mp4")
@@ -1080,6 +1117,10 @@ def render(output, scenes, media, seconds, report, *,
     passages = scene_texts(script, len(scenes))
     headline = video_headline(script, title or "") if title is not None else ""
     overrides = overrides or {}
+    edits = edits or {}
+    timeline = scene_timeline(scenes, passages, edits, narration)
+    if preview_index is not None and not 0 <= preview_index < len(scenes):
+        raise ValueError("미리 볼 장면을 선택해 주세요.")
     search_results = {}
     try:
         workspace = tempfile.TemporaryDirectory(prefix=".shorts-work-", dir=output.parent)
@@ -1090,10 +1131,22 @@ def render(output, scenes, media, seconds, report, *,
         try:
             temp_output.touch(exist_ok=False)
             concat = []
-            for index, ((query, frames), passage) in enumerate(zip(scenes, passages)):
+            for index, ((query, _), passage) in enumerate(zip(scenes, passages)):
+                if preview_index is not None and index != preview_index:
+                    continue
+                timing = timeline[index]
+                frames = timing["frames"]
+                scene_key = (index, query, passage)
+                edit = edits.get(scene_key, {})
+                focus_at = focus_frame(passage, edit.get("keyword", ""), timing.get("character_frames", []))
+                if focus_at is None and edit.get("keyword"):
+                    # The silent draft uses the keyword's position in the original passage.
+                    characters = spoken_characters(passage)
+                    focus_at = focus_frame(passage, edit["keyword"],
+                                           [round(i * frames / max(1, len(characters))) for i in range(len(characters))])
                 report(f"장면 {index + 1}/{len(scenes)} 처리 중" + (f" · {query}" if query else ""))
-                fixed_source = overrides.get((index, query, passage))
-                card = explanation_card(passage, script) if cards and not media and not fixed_source else None
+                fixed_source = overrides.get(scene_key)
+                card = scene_card(passage, script, edit) if (cards or edit.get("concept")) and not media and not fixed_source else None
                 if fixed_source:
                     paths = [Path(path).resolve() for path in fixed_source]
                     source = paths[0]
@@ -1104,10 +1157,13 @@ def render(output, scenes, media, seconds, report, *,
                     sources.append(f"장면 {index + 1} | {source.name} | 사용자가 CC0 또는 전 세계 퍼블릭 도메인 확인")
                 elif not card:
                     item = None
+                    saved = asset_cache.get((scene_key, bool(pixabay_key))) if asset_cache is not None else None
+                    if saved and Path(saved[1]).is_file():
+                        item, source = saved
                     routes = [("Wikimedia Commons", True), ("Wikimedia Commons", False)]
                     if pixabay_key:
                         routes = [("Pixabay", True), ("Pixabay", False), *routes]
-                    for provider, is_video in routes:
+                    for provider, is_video in (() if item else routes):
                         cache_key = (provider, query, is_video)
                         try:
                             if cache_key not in search_results:
@@ -1116,8 +1172,11 @@ def render(output, scenes, media, seconds, report, *,
                                                              else commons_media(query, video=is_video))
                             choices = sorted(search_results[cache_key], key=lambda choice: choice[0]["id"] in used)
                             if choices:
-                                source = work / ("source.webm" if is_video else "source.jpg")
+                                source = ((cache_dir / uuid.uuid4().hex).with_suffix(".webm" if is_video else ".jpg")
+                                          if cache_dir else work / ("source.webm" if is_video else "source.jpg"))
                                 item = download_stock(choices, source, provider, query)
+                                if asset_cache is not None and cache_dir is not None:
+                                    asset_cache[(scene_key, bool(pixabay_key))] = (item, source)
                                 break
                         except RuntimeError:
                             search_results.setdefault(cache_key, [])
@@ -1131,10 +1190,11 @@ def render(output, scenes, media, seconds, report, *,
                         card = fallback_card(passage, query, script)
                 if card:
                     report(f"장면 {index + 1}/{len(scenes)} · 설명 카드")
-                    write_card(work / f"card-{index:02d}.ass", card, frames, motion)
+                    write_card(work / f"card-{index:02d}.ass", card, frames, motion,
+                               heading=edit.get("heading"), focus_at=focus_at)
                 segment = f"scene-{index:02d}.mp4"
                 if captions and passage:
-                    write_subtitles(work / f"caption-{index:02d}.ass", passage, frames)
+                    write_subtitles(work / f"caption-{index:02d}.ass", passage, frames, timing.get("ranges"))
                 if headline:
                     write_headline(work / f"title-{index:02d}.ass", headline, frames, media=not bool(card))
                 split = fixed_source and len(paths) > 1
@@ -1154,8 +1214,19 @@ def render(output, scenes, media, seconds, report, *,
                 concat.append(f"file '{segment}'")
             (work / "join.txt").write_text("\n".join(concat) + "\n", encoding="utf-8")
             report("MP4 저장 중")
-            ffmpeg(executable, ["-f", "concat", "-safe", "1", "-i", str(work / "join.txt"),
-                                "-c", "copy"], work, output=temp_output)
+            join_args = ["-f", "concat", "-safe", "1", "-i", str(work / "join.txt")]
+            if narration and include_voice:
+                voice_path = narration[0]
+                start = 0 if preview_index is None else timeline[preview_index]["offset"]
+                duration = (sum(row["frames"] for row in timeline) if preview_index is None
+                            else timeline[preview_index]["frames"])
+                join_args.extend(["-ss", f"{start / FPS:.6f}", "-i", str(voice_path),
+                                  "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy",
+                                  "-c:a", "aac", "-b:a", "128k", "-af", "apad",
+                                  "-t", f"{duration / FPS:.6f}"])
+            else:
+                join_args.extend(["-c", "copy"])
+            ffmpeg(executable, join_args, work, output=temp_output)
             os.replace(temp_output, output)
             credit = output.with_suffix(".sources.txt")
             credit.write_text("미디어 출처\n\n" + ("\n".join(sources) if sources else "외부 미디어 사용 없음")
@@ -1174,6 +1245,11 @@ class App:
         self.root = root
         self.media = ()
         self.overrides = {}
+        self.edits = {}
+        self.narration = None
+        self.preview_folder = None
+        self.asset_cache = {}
+        self.busy = False
         self.pending_plan = None
         self.draft = APP_DATA / "draft.json"
         root.title("쇼츠 영상 만들기")
@@ -1218,12 +1294,21 @@ class App:
         ttk.Checkbutton(options, text="수식·설명 카드", variable=self.cards).pack(side="left")
         sources = ttk.Frame(form)
         sources.pack(fill="x", pady=(8, 0))
-        ttk.Button(sources, text="장면별 자료 선택", command=self.edit_scene_media).pack(side="left")
+        ttk.Button(sources, text="장면 편집·미리보기", command=self.edit_scene_media).pack(side="left")
         self.use_pixabay = tk.BooleanVar(value=False)
         ttk.Checkbutton(sources, text="Pixabay 무료 자료 포함", variable=self.use_pixabay,
                         command=self.change_pixabay).pack(side="left", padx=(12, 6))
         self.pixabay_key = ttk.Entry(sources, width=19, show="*", state="disabled")
         self.pixabay_key.pack(side="left", fill="x", expand=True)
+        voice = ttk.Frame(form)
+        voice.pack(fill="x", pady=(8, 0))
+        self.voice_button = ttk.Button(voice, text="내레이션 불러오기", command=self.choose_narration)
+        self.voice_button.pack(side="left")
+        ttk.Button(voice, text="연결 해제", command=self.clear_narration).pack(side="left", padx=5)
+        self.include_voice = tk.BooleanVar(value=True)
+        ttk.Checkbutton(voice, text="MP4에 음성 포함", variable=self.include_voice).pack(side="left")
+        self.voice_label = ttk.Label(voice, text="선택 사항")
+        self.voice_label.pack(side="left", padx=8)
         self.status = ttk.Label(form, text="1080 × 1920 · 30 fps · 무음")
         self.status.pack(anchor="w", pady=(12, 0))
         self.restore_draft()
@@ -1242,6 +1327,10 @@ class App:
                               if isinstance(row, dict) and {"scene", "query", "passage", "paths"} <= row.keys()
                               and isinstance(row["paths"], list) and 1 <= len(row["paths"]) <= 3
                               and all(isinstance(path, str) and Path(path).is_file() for path in row["paths"])}
+            self.edits = {(row["scene"], row["query"], row["passage"]): row["values"]
+                          for row in saved.get("scene_edits", [])
+                          if isinstance(row, dict) and {"scene", "query", "passage", "values"} <= row.keys()
+                          and isinstance(row["values"], dict)}
             self.update_plan()
         except (OSError, ValueError, KeyError, TypeError):
             pass
@@ -1255,8 +1344,10 @@ class App:
                 pending = Path(file.name)
                 scene_files = [{"scene": index, "query": query, "passage": passage, "paths": paths}
                                for (index, query, passage), paths in list(self.overrides.items())[-30:]]
+                scene_edits = [{"scene": index, "query": query, "passage": passage, "values": values}
+                               for (index, query, passage), values in list(self.edits.items())[-30:]]
                 json.dump({"script": script, "seconds": seconds, "title": self.top_title.get().strip(),
-                           "verified_scene_files": scene_files},
+                           "verified_scene_files": scene_files, "scene_edits": scene_edits},
                           file, ensure_ascii=False)
             try:
                 os.replace(pending, self.draft)
@@ -1266,8 +1357,66 @@ class App:
             pass
 
     def close(self):
+        if self.busy:
+            messagebox.showinfo("처리 중", "현재 작업을 마친 뒤 앱을 닫아 주세요.", parent=self.root)
+            return
         self.save_draft()
+        if self.preview_folder:
+            self.preview_folder.cleanup()
         self.root.destroy()
+
+    def choose_narration(self):
+        if self.busy:
+            return
+        try:
+            script, _ = self.inputs()
+        except ValueError as error:
+            messagebox.showerror("내레이션", str(error), parent=self.root)
+            return
+        if not script:
+            messagebox.showerror("내레이션", "먼저 내레이션과 같은 대본을 입력해 주세요.", parent=self.root)
+            return
+        path = filedialog.askopenfilename(filetypes=[("내레이션", "*.wav *.mp3 *.m4a *.aac *.flac *.ogg")])
+        if not path:
+            return
+        self.busy = True
+        self.voice_button.config(state="disabled")
+        self.voice_label.config(text="PC에서 음성 분석 중")
+
+        def completed(result, error):
+            self.busy = False
+            self.voice_button.config(state="normal")
+            if error:
+                self.voice_label.config(text=Path(self.narration[0]).name[:24] if self.narration else "선택 사항")
+                messagebox.showerror("내레이션 분석", error, parent=self.root)
+            else:
+                words, duration = result
+                self.narration = (Path(path), words, duration)
+                self.voice_label.config(text=f"{Path(path).name[:20]} · {duration:.1f}초")
+
+        def worker():
+            try:
+                words, duration = transcribe_narration(path, APP_DATA, find_ffmpeg(),
+                                                       "ko" if re.search(r"[가-힣]", script) else None)
+                align_script([script_lines(script)], words, duration, FPS)
+            except Exception as error:
+                self.root.after(0, completed, None, str(error))
+            else:
+                self.root.after(0, completed, (words, duration), None)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def clear_narration(self):
+        if not self.busy:
+            self.narration = None
+            self.voice_label.config(text="선택 사항")
+
+    def preview_cache(self):
+        if self.preview_folder is None:
+            APP_DATA.mkdir(parents=True, exist_ok=True)
+            self.preview_folder = tempfile.TemporaryDirectory(prefix="shorts-preview-", dir=APP_DATA,
+                                                               ignore_cleanup_errors=True)
+        return Path(self.preview_folder.name)
 
     def script_changed(self, _event):
         if not self.script.edit_modified():
@@ -1378,6 +1527,8 @@ class App:
                                           if enabled else "CC0 · 퍼블릭 도메인 자료와 자체 설명 카드"))
 
     def edit_scene_media(self):
+        if self.busy:
+            return
         try:
             script, seconds = self.inputs()
             if self.media:
@@ -1393,16 +1544,40 @@ class App:
             zip(scenes, scene_texts(script, len(scenes)))
         )]
         window = tk.Toplevel(self.root)
-        window.title("장면별 영상·사진")
+        window.title("장면 편집·미리보기")
         window.transient(self.root)
         window.grab_set()
-        window.geometry("680x455")
+        window.geometry("735x585")
         body = ttk.Frame(window, padding=14)
         body.pack(fill="both", expand=True)
         choices = tk.Listbox(body, height=9, exportselection=False)
         choices.pack(fill="both", expand=True)
         detail = ttk.Label(body, wraplength=620, justify="left")
         detail.pack(fill="x", pady=10)
+        fields = ttk.Frame(body)
+        fields.pack(fill="x", pady=(0, 10))
+        field_values = {}
+        for row, (name, label) in enumerate((
+            ("heading", "카드 제목"), ("concept", "화면에 보여 줄 핵심·수식"),
+            ("keyword", "효과를 맞출 대본 단어"), ("seconds", "장면 길이(초)"),
+        )):
+            ttk.Label(fields, text=label).grid(row=row, column=0, sticky="w", pady=3, padx=(0, 10))
+            field_values[name] = ttk.Entry(fields)
+            field_values[name].grid(row=row, column=1, sticky="ew", pady=3)
+        fields.columnconfigure(1, weight=1)
+        preview_status = ttk.Label(body, text="")
+        preview_status.pack(fill="x", pady=(0, 6))
+
+        def value(name, content, locked=False):
+            entry = field_values[name]
+            entry.config(state="normal")
+            entry.delete(0, "end")
+            entry.insert(0, str(content))
+            if locked:
+                entry.config(state="readonly")
+
+        def timing_rows():
+            return scene_timeline(scenes, [key[2] for key in keys], self.edits, self.narration)
 
         def update_detail(_event=None):
             selected = choices.curselection()
@@ -1410,14 +1585,26 @@ class App:
                 index, query, passage = keys[selected[0]]
                 paths = self.overrides.get(keys[selected[0]], ())
                 names = " / ".join(Path(path).name for path in paths)
+                current = self.edits.get(keys[selected[0]], {})
                 detail.config(text=f"{index + 1}. {passage or query}\n{names or '앱에서 자동 선택'}")
+                for name in ("heading", "concept", "keyword"):
+                    value(name, current.get(name, ""))
+                try:
+                    duration = timing_rows()[index]["frames"] / FPS
+                except ValueError:
+                    duration = scenes[index][1] / FPS
+                value("seconds", f"{duration:.2f}" if self.narration else current.get("seconds", ""),
+                      locked=bool(self.narration))
+                preview_status.config(text=("길이는 음성 타이밍을 따릅니다." if self.narration
+                                            else f"현재 장면 {duration:.2f}초 · 비워 두면 자동"))
 
         def refresh(index=0):
             choices.delete(0, "end")
             for key in keys:
                 row, query, passage = key
                 paths = self.overrides.get(key, ())
-                card = explanation_card(passage, script) if self.cards.get() else None
+                current = self.edits.get(key, {})
+                card = scene_card(passage, script, current) if self.cards.get() or current.get("concept") else None
                 if len(paths) > 1:
                     label = f"{len(paths)}분할"
                 elif paths:
@@ -1426,7 +1613,7 @@ class App:
                     label = f"{len(card[1])}분할 설명"
                 else:
                     label = "설명 카드" if card else "자동 검색"
-                choices.insert("end", f"{row + 1}. {query} · {label}")
+                choices.insert("end", f"{row + 1}. {current.get('heading') or (card[0] if card else '') or query} · {label}")
             choices.selection_set(index)
             choices.see(index)
             update_detail()
@@ -1451,15 +1638,107 @@ class App:
                 self.save_draft()
                 refresh(selected[0])
 
+        def apply_fields():
+            selection = choices.curselection()
+            if not selection:
+                return False
+            index = selection[0]
+            key = keys[index]
+            values = {name: entry.get().strip() for name, entry in field_values.items() if entry.get().strip()}
+            previous = self.edits.get(key)
+            try:
+                if len(values.get("heading", "")) > 26 or len(wrap_complete_sentence(values.get("concept", ""))) > 4:
+                    raise ValueError("카드 제목은 26자 이내, 화면 핵심은 4줄 이내로 입력해 주세요.")
+                keyword = spoken_characters(values.get("keyword", ""))
+                if values.get("keyword") and (not keyword or keyword not in spoken_characters(key[2])):
+                    raise ValueError("강조 효과를 맞출 단어는 해당 장면의 대본에서 골라 주세요.")
+                if self.narration:
+                    values.pop("seconds", None)
+                    if previous and previous.get("seconds"):
+                        values["seconds"] = previous["seconds"]
+                elif "seconds" in values:
+                    seconds_value = float(values["seconds"])
+                    if not math.isfinite(seconds_value) or not 0.5 <= seconds_value <= 59:
+                        raise ValueError("한 장면 길이는 0.5~59초 사이로 입력해 주세요.")
+                    values["seconds"] = seconds_value
+                if values:
+                    self.edits[key] = values
+                else:
+                    self.edits.pop(key, None)
+                timing_rows()
+            except ValueError as error:
+                if previous is None:
+                    self.edits.pop(key, None)
+                else:
+                    self.edits[key] = previous
+                messagebox.showerror("장면 편집", str(error), parent=window)
+                return False
+            self.save_draft()
+            refresh(index)
+            return True
+
+        def preview():
+            if self.busy or not apply_fields():
+                return
+            index = choices.curselection()[0]
+            try:
+                settings = self.render_options(script, scenes, ())
+                folder = self.preview_cache()
+            except (ValueError, OSError) as error:
+                messagebox.showerror("미리보기", str(error), parent=window)
+                return
+            output = folder / f"scene-{index+1}-{uuid.uuid4().hex[:6]}.mp4"
+            self.busy = True
+            preview_status.config(text="선택한 장면을 만드는 중")
+
+            def done(error):
+                self.busy = False
+                if window.winfo_exists():
+                    preview_status.config(text="미리보기 완료" if not error else "미리보기 실패")
+                if error:
+                    messagebox.showerror("미리보기", error, parent=self.root)
+                else:
+                    try:
+                        os.startfile(str(output))
+                    except OSError:
+                        messagebox.showinfo("미리보기 저장", str(output), parent=self.root)
+
+            def worker():
+                try:
+                    render(output, scenes, (), seconds, lambda _: None, **settings,
+                           preview_index=index, asset_cache=self.asset_cache, cache_dir=folder)
+                except Exception as error:
+                    self.root.after(0, done, str(error))
+                else:
+                    self.root.after(0, done, None)
+
+            threading.Thread(target=worker, daemon=True).start()
+
         controls = ttk.Frame(body)
         controls.pack(fill="x")
         ttk.Button(controls, text="사진·영상 1~3개 지정", command=assign).pack(side="left")
         ttk.Button(controls, text="자동 선택으로", command=clear).pack(side="left", padx=6)
+        ttk.Button(controls, text="변경 적용", command=apply_fields).pack(side="left")
+        ttk.Button(controls, text="선택 장면 재생", command=preview).pack(side="left", padx=6)
         ttk.Button(controls, text="완료", command=window.destroy).pack(side="right")
         choices.bind("<<ListboxSelect>>", update_detail)
         refresh()
 
+    def render_options(self, script, scenes, media):
+        pixabay_key = self.pixabay_key.get().strip() if self.use_pixabay.get() and not media else ""
+        if self.use_pixabay.get() and not media and (not pixabay_key or any(
+                char.isspace() for char in pixabay_key) or "://" in pixabay_key or "key=" in pixabay_key):
+            raise ValueError("Pixabay API 키 값만 입력해 주세요.")
+        if pixabay_key and not (len(scenes) > 1 or (self.captions.get() and script)):
+            raise ValueError("Pixabay 자료는 편집한 영상에 사용해 주세요. 대본 자막이나 다른 장면을 추가하세요.")
+        return {"script": script, "motion": self.motion.get(), "captions": self.captions.get(),
+                "cards": self.cards.get(), "overrides": dict(self.overrides), "pixabay_key": pixabay_key,
+                "title": self.top_title.get().strip(), "edits": dict(self.edits),
+                "narration": self.narration, "include_voice": self.include_voice.get()}
+
     def start(self):
+        if self.busy:
+            return
         try:
             script, seconds = self.inputs()
             if self.pending_plan is not None:
@@ -1471,15 +1750,9 @@ class App:
             if len(media) > seconds * 2:
                 raise ValueError("선택한 파일 수를 줄이거나 영상 길이를 늘려 주세요.")
             scenes = [] if media else read_plan(raw or automatic_plan(script, seconds), seconds)
-            motion, captions, cards = self.motion.get(), self.captions.get(), self.cards.get()
-            title = self.top_title.get().strip()
-            overrides = dict(self.overrides)
-            pixabay_key = self.pixabay_key.get().strip() if self.use_pixabay.get() and not media else ""
-            if self.use_pixabay.get() and not media and (not pixabay_key or any(
-                    char.isspace() for char in pixabay_key) or "://" in pixabay_key or "key=" in pixabay_key):
-                raise ValueError("Pixabay API 키 값만 입력해 주세요.")
-            if pixabay_key and not (len(scenes) > 1 or (captions and script)):
-                raise ValueError("Pixabay 자료는 편집한 영상에 사용해 주세요. 대본 자막이나 다른 장면을 추가하세요.")
+            settings = self.render_options(script, scenes, media)
+            if scenes:
+                scene_timeline(scenes, scene_texts(script, len(scenes)), self.edits, self.narration)
             self.save_draft()
         except ValueError as error:
             messagebox.showerror("입력 확인", str(error))
@@ -1490,15 +1763,16 @@ class App:
         if not path:
             return
         self.go.config(state="disabled")
+        self.busy = True
+        folder = Path(self.preview_folder.name) if self.preview_folder else None
 
         def report(text):
             self.root.after(0, self.status.config, {"text": text})
 
         def worker():
             try:
-                render(Path(path), scenes, media, seconds, report,
-                       script=script, motion=motion, captions=captions, cards=cards,
-                       overrides=overrides, pixabay_key=pixabay_key, title=title)
+                render(Path(path), scenes, media, seconds, report, **settings,
+                       asset_cache=self.asset_cache, cache_dir=folder)
             except Exception as error:
                 report("제작 중 오류가 발생했습니다.")
                 self.root.after(0, messagebox.showerror, "제작 오류", str(error))
@@ -1506,8 +1780,11 @@ class App:
                 report("MP4 저장 완료")
                 self.root.after(0, messagebox.showinfo, "제작 완료", path)
             finally:
-                self.root.after(0, self.go.config, {"state": "normal"})
+                self.root.after(0, finished)
 
+        def finished():
+            self.busy = False
+            self.go.config(state="normal")
         threading.Thread(target=worker, daemon=True).start()
 
 
