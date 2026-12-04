@@ -309,12 +309,14 @@ def render(output, key, scenes, media, seconds, report, provider="Pixabay"):
         scenes = [("", ((index + 1) * seconds * FPS // count)
                    - (index * seconds * FPS // count)) for index in range(count)]
     try:
-        workspace = tempfile.TemporaryDirectory(prefix=".shorts-work-", dir=output.parent)
+        APP_DATA.mkdir(parents=True, exist_ok=True)
+        workspace = tempfile.TemporaryDirectory(prefix="render-", dir=APP_DATA)
     except PermissionError:
-        raise RuntimeError("선택한 저장 폴더에 쓸 수 없습니다. 문서 폴더 안의 다른 위치를 선택해 주세요.") from None
+        raise RuntimeError("쇼츠 앱의 로컬 작업 폴더에 쓸 수 없습니다.") from None
     with workspace as temp:
         work = Path(temp)
         try:
+            temp_output.touch(exist_ok=False)
             concat = []
             for index, (query, frames) in enumerate(scenes):
                 report(f"장면 {index + 1}/{len(scenes)} 처리 중" + (f" · {query}" if query else ""))
@@ -343,14 +345,21 @@ def render(output, key, scenes, media, seconds, report, provider="Pixabay"):
                 concat.append(f"file '{segment}'")
             (work / "join.txt").write_text("\n".join(concat) + "\n", encoding="utf-8")
             report("MP4 저장 중")
+            finished = work / "finished.mp4"
             ffmpeg(executable, ["-f", "concat", "-safe", "1", "-i", str(work / "join.txt"),
-                                "-c", "copy", "-movflags", "+faststart", str(temp_output)], work)
+                                "-c", "copy", "-movflags", "+faststart", str(finished)], work)
+            shutil.copyfile(finished, temp_output)
+            os.replace(temp_output, output)
             if sources:
                 credit = output.with_suffix(".sources.txt")
                 credit.write_text(f"Videos provided by {provider}\n\n" + "\n".join(
                     f"{query} | {name} | {url}" for query, url, name in sources
                 ) + "\n", encoding="utf-8")
-            os.replace(temp_output, output)
+        except PermissionError:
+            raise RuntimeError(
+                "파일을 저장할 권한이 없거나 기존 영상이 열려 있습니다. "
+                "영상 플레이어를 닫거나 다른 파일 이름 또는 폴더를 선택해 주세요."
+            ) from None
         finally:
             temp_output.unlink(missing_ok=True)
 
@@ -573,6 +582,7 @@ class App:
             messagebox.showerror("입력 확인", str(error))
             return
         path = filedialog.asksaveasfilename(defaultextension=".mp4", initialfile="shorts.mp4",
+                                            initialdir=str(Path(__file__).resolve().parent),
                                             filetypes=[("MP4 영상", "*.mp4")])
         if not path:
             return
