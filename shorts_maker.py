@@ -64,7 +64,7 @@ def prompt_for(script, seconds):
 
 def script_lines(script):
     return [line.strip() for line in re.split(r"\n+|(?<=[.!?。])\s+", script)
-            if line.strip() and not re.fullmatch(r"(?:유튜브\s*)?쇼츠\s*대본(?:\s*[|｜].*)?", line.strip())]
+            if line.strip() and not re.fullmatch(r"(?:유튜브\s*)?쇼츠\s*대본(?:\s*[|｜].*)?|제목\s*[:：].*", line.strip())]
 
 
 def scene_texts(script, count):
@@ -198,6 +198,68 @@ def readable_caption_lines(text):
     return lines
 
 
+def video_headline(script, custom_title=""):
+    if custom_title.strip():
+        return " ".join(custom_title.split())
+    declared = re.search(r"^\s*제목\s*[:：]\s*(.+)", script, re.MULTILINE)
+    if declared:
+        return declared[1].strip()
+    lines = script_lines(script)
+    if not lines:
+        return ""
+    first = lines[0].strip(" \"“”")
+    if len(lines) > 1 and len(first) <= 28 and not first.endswith((".", "요?", "니까?", "나요?")):
+        return first
+    if re.search(r"리만\s*가설|리만\s*제타", script):
+        return "리만 가설이 소수와 연결되는 이유"
+    if re.search(r"\bRSA\b", script, re.IGNORECASE):
+        return "소수로 지키는 인터넷, RSA 암호"
+    if re.search(r"\by\s*=", script, re.IGNORECASE):
+        return "수식으로 살펴보는 함수 그래프"
+    first = re.sub(r"^(?:여러분|오늘은|지금부터|안녕하세요)\s*[,，]?\s*", "", first)
+    words = first.rstrip(".。").split()
+    lead = " ".join(words[:9])
+    if len(lead) > 43:
+        lead = lead[:42].rsplit(" ", 1)[0] or lead[:42]
+    return lead + ("…" if lead != " ".join(words) else "")
+
+
+def headline_rows(title):
+    words = title.split()
+    if caption_width(title) <= 720:
+        return [title]
+    if len(words) == 1:
+        midpoint = len(title) // 2
+        return [title[:midpoint], title[midpoint:]]
+    options = [(" ".join(words[:i]), " ".join(words[i:])) for i in range(1, len(words))]
+    return list(min(options, key=lambda rows: abs(caption_width(rows[0]) - caption_width(rows[1]))))
+
+
+def write_headline(path, title, frames, *, media):
+    rows = headline_rows(title)
+    max_size = min(96, int(870 * CAPTION_FONT_SIZE / max(1, max(map(caption_width, rows)))))
+    start = subtitle_time(0)
+    end = subtitle_time(frames)
+    events = []
+    if media:
+        strip_bottom = 335 if len(rows) == 2 else 255
+        backdrop = rectangle(0, 0, 1080, strip_bottom)
+        events.append(f"Dialogue: 0,{start},{end},Caption,,0,0,0,," +
+                      r"{\an7\pos(0,0)\p1\bord0\shad0\c&H120E0C&\alpha&H18&}" + backdrop)
+    accent = re.compile(r"\d[\d,.]*(?:\s*(?:억|만\s*원|만|원|년|개|%|배))?|리만\s*가설|RSA|소수|수학|함수|그래프|암호|비교",
+                        re.IGNORECASE)
+    painted = False
+    for index, row in enumerate(rows):
+        value = ass_text(row)
+        if not painted and (match := accent.search(value)):
+            value = value[:match.start()] + r"{\c&H55B9FF&}" + match[0] + r"{\c&HFFFFFF&}" + value[match.end():]
+            painted = True
+        y = 185 + round((index - (len(rows) - 1) / 2) * (max_size + 15))
+        tags = fr"{{\an5\pos(522,{y})\fs{max_size}\bord1\shad0\c&HFFFFFF&}}"
+        events.append(f"Dialogue: 1,{start},{end},Caption,,0,0,0,," + tags + value)
+    path.write_text(SUBTITLE_STYLES + "\n".join(events) + "\n", encoding="utf-8")
+
+
 def write_subtitles(path, passage, frames):
     cues = []
     for sentence in script_lines(passage):
@@ -241,6 +303,16 @@ def explanation_card(text, context=""):
         formula = graph[1].strip().rstrip(".").lower().replace("²", "^2").replace("−", "-")
         if function_model(formula) is not None:
             return "함수의 그래프", ["y = " + formula.replace("^2", "²")], "function"
+    quantities = re.findall(r"(?:^|[,，;；])\s*([가-힣A-Za-z][가-힣A-Za-z ]{0,8}?)\s+"
+                            r"(\d{1,8}(?:\.\d{1,2})?)\s*(만\s*원|원|개|명|%|점)"
+                            r"(?=\s*[,，;；.!?]|\s*$)", text)
+    if 2 <= len(quantities) <= 4 and len({unit.replace(" ", "") for _, _, unit in quantities}) == 1:
+        if len({name for name, _, _ in quantities}) == len(quantities) and any(float(n) for _, n, _ in quantities):
+            return "항목별 비교", quantities, "bars"
+    monthly = re.search(r"(?:매달|매월|한 달에)\s*(\d[\d,.]*(?:\s*만)?\s*원)", text)
+    if monthly:
+        years = re.search(r"(\d{1,3})\s*년\s*(?:동안|간)", text)
+        return "매달 넣는 금액", [monthly[1], f"매달 × {years[1]}년" if years else "월 기준"], "monthly"
     equation = re.search(r"\d+(?:\.\d+)?\s*[×÷+−=*/-]\s*\d+(?:\.\d+)?\s*=\s*-?\d+(?:\.\d+)?", text)
     if equation:
         formula = caption_lines(equation[0].replace("*", "×").replace("/", "÷"), 20)
@@ -409,11 +481,30 @@ def write_card(path, card, frames, motion):
         width = min(916, max(448, max(caption_width(value) for value in [title, *lines]) + 106))
         left, right = 522 - width // 2, 522 + width // 2
         top, bottom = headline_y - 96, 845 + (len(lines) - 1) * 58 + 90
+        draw(rectangle(left, top, right, bottom), "211C18")
+        draw(rectangle(left, top, left + 6, bottom), "55B9FF")
     else:
-        headline_y, left, right, top, bottom = 525, 64, 980, 395, 1280
-    draw(rectangle(left, top, right, bottom), "E8DF80")
-    draw(rectangle(left + 4, top + 4, right - 4, bottom - 4), "4A2E16")
-    text(headline_y, 78 if compact else 83, title, color="E8DF80")
+        headline_y = 525
+    text(headline_y, 67 if compact else 65, title, color="D9D6D2")
+
+    def icon(kind, center_x=522, center_y=621):
+        shapes = {
+            "calendar": [((-47, -34, 47, 40), "FFFFFF"), ((-47, -34, 47, -10), "55B9FF"),
+                         ((-25, -45, -14, -19), "88705F"), ((14, -45, 25, -19), "88705F"),
+                         ((-23, 5, -6, 22), "55B9FF"), ((6, 5, 23, 22), "C7B6A9")],
+            "bars": [((-43, 4, -22, 38), "B6A393"), ((-11, -14, 10, 38), "55B9FF"),
+                     ((21, -35, 42, 38), "55B9FF")],
+            "grid": [((x, y, x + 13, y + 13), "55B9FF")
+                     for y in (-23, -4, 15) for x in (-25, -6, 13)],
+            "lock": [((-33, -1, 34, 40), "55B9FF"), ((-24, -28, -15, 0), "CEC5BD"),
+                     ((15, -28, 24, 0), "CEC5BD"), ((-20, -37, 20, -27), "CEC5BD"),
+                     ((-4, 10, 4, 28), "30231B")],
+        }[kind]
+        speed = min(8, window // 2)
+        for index, ((left, top, right, bottom), color) in enumerate(shapes):
+            start = after_title + index * speed // max(1, len(shapes))
+            draw(rectangle(center_x + left, center_y + top, center_x + right, center_y + bottom),
+                 color, start=start, tags=r"\fad(100,0)" if speed else "")
 
     def plot(points, x_ticks, y_ticks):
         x_lo, x_hi = x_ticks[0], x_ticks[-1]
@@ -431,9 +522,9 @@ def write_card(path, card, frames, motion):
             x, y = coord(x_lo, tick)
             draw(rectangle(x, y, 822, y + 2), "786A5A", start=after_title)
             text(round(y), 32, str(tick), x=158, start=after_title)
-        for first, last in zip(points, points[1:]):
+        for index, (first, last) in enumerate(zip(points, points[1:])):
             line = pencil_outline([coord(*first), coord(*last)], 5)
-            draw(line, "E8DF80", start=reveal_mark)
+            draw(line, "55B9FF", start=after_title + index * window // max(1, len(points)))
 
     if variant == "riemann":
         draw(rectangle(300, 770, 745, 773), "C4BCA5", start=after_title)
@@ -461,12 +552,42 @@ def write_card(path, card, frames, motion):
         extent = max(1, math.ceil(max(abs(y) for _, y in points)))
         plot(points, [-3, -2, -1, 0, 1, 2, 3], [-extent, 0, extent])
         text(1110, 100, lines[0], start=after_title, type_on=True)
+    elif variant == "bars":
+        icon("bars")
+        largest = max(float(amount) for _, amount, _ in lines)
+        for index, (name, amount, unit) in enumerate(lines):
+            x = 285 + round(index * 490 / max(1, len(lines) - 1))
+            base = 1060
+            height = round(285 * float(amount) / largest)
+            start = after_title + index * window // 6
+            steps = min(9, window // 2)
+            color = "55B9FF" if float(amount) == largest else "B7A18F"
+            if height:
+                for step in range(steps):
+                    current = round(height * (1 - (1 - (step + 1) / steps) ** 2))
+                    draw(rectangle(x - 41, base - current, x + 41, base), color,
+                         start=start + step, end=start + step + 1)
+                draw(rectangle(x - 41, base - height, x + 41, base), color, start=start + steps)
+            label_width = 490 / max(1, len(lines) - 1) - 16
+            value = amount + unit.replace(" ", "")
+            label_size = min(42, round(label_width * CAPTION_FONT_SIZE / max(1, caption_width(value))))
+            text(base - height - 35, label_size, value, x=x, color=color,
+                 start=start + steps)
+            for row, label in enumerate(caption_lines(name, 5 if len(lines) == 4 else 8)):
+                text(1118 + row * 44, 38, label, x=x, start=start)
+        draw(rectangle(184, 1060, 860, 1063), "75645B", start=after_title)
+    elif variant == "monthly":
+        icon("calendar", center_y=676)
+        text(900, 148, lines[0], color="55B9FF", start=after_title + window // 3, type_on=True)
+        text(1060, 63, lines[1], color="D9D6D2", start=reveal_mark)
     elif variant in {"compare", "steps"}:
+        if "키" in title:
+            icon("lock")
         for index, line in enumerate(lines):
             start = after_title + index * window // max(1, len(lines) * 2)
             y = 835 + round((index - (len(lines) - 1) / 2) * 164)
             draw(rectangle(111, y - 66, 932, y + 66), "654329", start=start)
-            text(y, 48, str(index + 1), x=195, color="E8DF80", start=start)
+            text(y, 48, str(index + 1), x=195, color="55B9FF", start=start)
             text(y, 80, line, x=552, start=start)
         if variant == "compare":
             radius = 34
@@ -483,11 +604,13 @@ def write_card(path, card, frames, motion):
             for row in range(rows):
                 for col in range(cols):
                     x, y = left + col * space, top + row * space
-                    draw(rectangle(x - 5, y - 5, x + 5, y + 5), "E8DF80",
+                    draw(rectangle(x - 5, y - 5, x + 5, y + 5), "55B9FF",
                          start=after_title + row * window // max(1, rows * 2))
-            text(1170, 63, f"{rows}줄에 {cols}개씩 배열", color="E8DF80", start=reveal_mark)
+            text(1170, 63, f"{rows}줄에 {cols}개씩 배열", color="D9D6D2", start=reveal_mark)
+        else:
+            icon("grid")
         y = 1005 if factors else 835
-        text(y, 158, formula, start=after_title, type_on=True)
+        text(y, 158, formula, color="55B9FF", start=after_title, type_on=True)
         width = min(816, round(caption_width(formula) * 158 / CAPTION_FONT_SIZE))
         left, right, line_y = 522 - width // 2, 522 + width // 2, y + 85
         trace([(left, line_y + 2), (522, line_y - 2), (right, line_y)], reveal_mark, 12)
@@ -510,13 +633,13 @@ def write_card(path, card, frames, motion):
     path.write_text(SUBTITLE_STYLES + "\n".join(events) + "\n", encoding="utf-8")
 
 
-def scene_filters(passage, frames, index, count, motion, captions, still=False, card=False):
+def scene_filters(passage, frames, index, count, motion, captions, still=False, card=False, title=False):
     zoom_photo = motion and still and not card and frames >= 45
     size = "1440:2560" if zoom_photo else "1080:1920"
     filters = [f"scale={size}:force_original_aspect_ratio=increase:force_divisible_by=2",
                f"crop={size}", "setsar=1", "fps=30"]
     if card:
-        filters.extend(["drawgrid=w=90:h=90:t=2:c=white@0.08", f"ass=card-{index:02d}.ass"])
+        filters.append(f"ass=card-{index:02d}.ass")
     elif motion:
         if zoom_photo:
             eased = f"(1-cos(PI*min(on/{frames - 1},1)))/2"
@@ -531,6 +654,8 @@ def scene_filters(passage, frames, index, count, motion, captions, still=False, 
                 filters.append(f"fade=t=out:s={frames-fade}:n={fade}")
     if captions and passage:
         filters.append(f"ass=caption-{index:02d}.ass")
+    if title:
+        filters.append(f"ass=title-{index:02d}.ass")
     filters.extend(["setsar=1", "format=yuv420p"])
     return ",".join(filters)
 
@@ -839,7 +964,8 @@ def split_inputs(paths, final_filter):
 
 
 def render(output, scenes, media, seconds, report, *,
-           script="", motion=False, captions=False, cards=False, overrides=None, pixabay_key=""):
+           script="", motion=False, captions=False, cards=False, overrides=None, pixabay_key="",
+           title=None):
     executable = find_ffmpeg()
     output = output.resolve()
     temp_output = output.with_name(f".shorts-{uuid.uuid4().hex}.mp4")
@@ -850,6 +976,7 @@ def render(output, scenes, media, seconds, report, *,
         scenes = [("", ((index + 1) * seconds * FPS // count)
                    - (index * seconds * FPS // count)) for index in range(count)]
     passages = scene_texts(script, len(scenes))
+    headline = video_headline(script, title or "") if title is not None else ""
     overrides = overrides or {}
     search_results = {}
     try:
@@ -906,14 +1033,16 @@ def render(output, scenes, media, seconds, report, *,
                 segment = f"scene-{index:02d}.mp4"
                 if captions and passage:
                     write_subtitles(work / f"caption-{index:02d}.ass", passage, frames)
+                if headline:
+                    write_headline(work / f"title-{index:02d}.ass", headline, frames, media=not bool(card))
                 split = fixed_source and len(paths) > 1
                 still = not card and not split and source.suffix.lower() in STILL_SUFFIXES
                 video_filter = scene_filters(passage, frames, index, len(scenes),
-                                             motion and not split, captions, still, bool(card))
+                                             motion and not split, captions, still, bool(card), bool(headline))
                 if split:
                     input_args = split_inputs(paths, video_filter)
                 else:
-                    inputs = ["-f", "lavfi", "-i", "color=c=0x0B1529:s=1080x1920:r=30"] if card else media_input(source)
+                    inputs = ["-f", "lavfi", "-i", "color=c=0x0C0E12:s=1080x1920:r=30"] if card else media_input(source)
                     input_args = [*inputs, "-map", "0:v:0", "-vf", video_filter]
                 ffmpeg(executable, [
                     *input_args, "-an",
@@ -950,6 +1079,11 @@ class App:
         root.minsize(610, 590)
         form = ttk.Frame(root, padding=20)
         form.pack(fill="both", expand=True)
+        title_row = ttk.Frame(form)
+        title_row.pack(fill="x", pady=(0, 10))
+        ttk.Label(title_row, text="상단 제목 · 비우면 자동").pack(side="left", padx=(0, 10))
+        self.top_title = ttk.Entry(title_row)
+        self.top_title.pack(side="left", fill="x", expand=True)
         ttk.Label(form, text="한국어 대본").pack(anchor="w")
         self.script = tk.Text(form, height=8, wrap="word", undo=True)
         self.script.pack(fill="both", expand=True, pady=(4, 12))
@@ -999,6 +1133,7 @@ class App:
         try:
             saved = json.loads(self.draft.read_text(encoding="utf-8"))
             self.script.insert("1.0", saved["script"])
+            self.top_title.insert(0, saved.get("title", ""))
             self.seconds.set(saved["seconds"])
             self.overrides = {(row["scene"], row["query"], row["passage"]): tuple(row["paths"])
                               for row in saved.get("verified_scene_files", [])
@@ -1018,7 +1153,8 @@ class App:
                 pending = Path(file.name)
                 scene_files = [{"scene": index, "query": query, "passage": passage, "paths": paths}
                                for (index, query, passage), paths in list(self.overrides.items())[-30:]]
-                json.dump({"script": script, "seconds": seconds, "verified_scene_files": scene_files},
+                json.dump({"script": script, "seconds": seconds, "title": self.top_title.get().strip(),
+                           "verified_scene_files": scene_files},
                           file, ensure_ascii=False)
             try:
                 os.replace(pending, self.draft)
@@ -1234,6 +1370,7 @@ class App:
                 raise ValueError("선택한 파일 수를 줄이거나 영상 길이를 늘려 주세요.")
             scenes = [] if media else read_plan(raw or automatic_plan(script, seconds), seconds)
             motion, captions, cards = self.motion.get(), self.captions.get(), self.cards.get()
+            title = self.top_title.get().strip()
             overrides = dict(self.overrides)
             pixabay_key = self.pixabay_key.get().strip() if self.use_pixabay.get() and not media else ""
             if self.use_pixabay.get() and not media and (not pixabay_key or any(
@@ -1259,7 +1396,7 @@ class App:
             try:
                 render(Path(path), scenes, media, seconds, report,
                        script=script, motion=motion, captions=captions, cards=cards,
-                       overrides=overrides, pixabay_key=pixabay_key)
+                       overrides=overrides, pixabay_key=pixabay_key, title=title)
             except Exception as error:
                 report("제작 중 오류가 발생했습니다.")
                 self.root.after(0, messagebox.showerror, "제작 오류", str(error))
