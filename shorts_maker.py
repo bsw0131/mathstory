@@ -12,6 +12,7 @@ import threading
 import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
+import unicodedata
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit, urlunsplit
 from urllib.request import Request, urlopen
@@ -145,23 +146,79 @@ def ass_text(text):
     return text.translate(str.maketrans({"\\": "＼", "{": "｛", "}": "｝"}))
 
 
+CAPTION_FONT_SIZE = 76
+CAPTION_CENTER = 1470
+CAPTION_LINE_HEIGHT = 91
+CAPTION_MAX_WIDTH = 840
+
+
+def caption_width(text):
+    units = 0
+    for char in text:
+        if unicodedata.combining(char):
+            continue
+        if char.isspace():
+            units += 0.32
+        elif unicodedata.east_asian_width(char) in {"W", "F"}:
+            units += 1
+        elif char in "MW@%":
+            units += 0.91
+        elif char in "ilI.,!:'|":
+            units += 0.32
+        elif char.isupper():
+            units += 0.74
+        else:
+            units += 0.62
+    return round(units * CAPTION_FONT_SIZE)
+
+
+def readable_caption_lines(text):
+    lines = []
+    line = ""
+    for word in text.split():
+        candidate = f"{line} {word}" if line else word
+        if caption_width(candidate) <= CAPTION_MAX_WIDTH:
+            line = candidate
+            continue
+        if line:
+            lines.append(line)
+        line = ""
+        for char in word:
+            if caption_width(line + char) > CAPTION_MAX_WIDTH:
+                lines.append(line)
+                line = ""
+            line += char
+    if line:
+        lines.append(line)
+    return lines
+
+
 def write_subtitles(path, passage, frames):
     cues = []
     for sentence in script_lines(passage):
-        lines = caption_lines(sentence)
+        lines = readable_caption_lines(sentence)
         cues.extend(lines[index:index + 2] for index in range(0, len(lines), 2))
-    weights = [sum(len(line) for line in cue) for cue in cues]
+    weights = [sum(caption_width(line) for line in cue) for cue in cues]
     total = sum(weights)
+    minimum = min(round(1.15 * FPS), frames // max(1, len(cues)))
+    variable = frames - minimum * len(cues)
     events = []
     start = 0
     for index, cue in enumerate(cues):
-        end = round(frames * sum(weights[:index + 1]) / total)
+        end = minimum * (index + 1) + round(variable * sum(weights[:index + 1]) / max(1, total))
         if end > start:
-            safe = [ass_text(line) for line in cue]
-            marked = [EMPHASIS.sub(lambda match: r"{\c&H70E9FF&}" + match[0] + r"{\c}", line)
-                      for line in safe]
-            events.append(f"Dialogue: 0,{subtitle_time(start)},{subtitle_time(end)},"
-                          r"Caption,,0,0,0,,{\an5\pos(522,1510)}" + r"\N".join(marked))
+            timing = f"{subtitle_time(start)},{subtitle_time(end)},Caption,,0,0,0,,"
+            half_width = round(max(caption_width(line) for line in cue) / 2) + 22
+            half_height = round((len(cue) - 1) * CAPTION_LINE_HEIGHT / 2) + 57
+            left, right = 540 - half_width, 540 + half_width
+            top, bottom = CAPTION_CENTER - half_height, CAPTION_CENTER + half_height
+            box = f"m {left} {top} l {right} {top} {right} {bottom} {left} {bottom}"
+            events.append(f"Dialogue: 0,{timing}" +
+                          r"{\an7\pos(0,0)\p1\bord0\shad0\c&H000000&}" + box)
+            for row, line in enumerate(cue):
+                y = CAPTION_CENTER + round((row - (len(cue) - 1) / 2) * CAPTION_LINE_HEIGHT)
+                tags = fr"{{\an5\pos(540,{y})\fs{CAPTION_FONT_SIZE}\bord0\shad0\c&HFFFFFF&}}"
+                events.append(f"Dialogue: 1,{timing}" + tags + ass_text(line))
         start = end
     path.write_text(SUBTITLE_STYLES + "\n".join(events) + "\n", encoding="utf-8")
 
