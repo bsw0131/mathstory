@@ -91,7 +91,7 @@ def focus_frame(passage, keyword, character_frames):
     return None
 
 
-def transcribe_narration(audio, data_dir, ffmpeg, language=None):
+def transcribe_narration(audio, data_dir, ffmpeg, language=None, *, max_duration=59):
     os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
     try:
         from faster_whisper import WhisperModel
@@ -100,14 +100,14 @@ def transcribe_narration(audio, data_dir, ffmpeg, language=None):
         raise RuntimeError("음성 분석 구성 요소가 필요합니다. Install-Narration.cmd를 실행해 주세요.") from None
     decoded = subprocess.run([
         ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-i", str(audio),
-        "-map", "0:a:0", "-t", "60", "-f", "f32le", "-ac", "1", "-ar", "16000", "pipe:1",
+        "-map", "0:a:0", "-t", str(max_duration + 1), "-f", "f32le", "-ac", "1", "-ar", "16000", "pipe:1",
     ], capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if decoded.returncode:
         raise ValueError("선택한 파일에서 음성을 읽을 수 없습니다. WAV 또는 MP3를 확인해 주세요.")
     samples = np.frombuffer(decoded.stdout, dtype=np.float32)
     duration = len(samples) / 16000
-    if not 5 <= duration <= 59:
-        raise ValueError("내레이션은 5초 이상, 59초 이하로 준비해 주세요.")
+    if not 5 <= duration <= max_duration:
+        raise ValueError(f"내레이션은 5초 이상, {max_duration}초 이하로 준비해 주세요.")
     model = WhisperModel("base", device="cpu", compute_type="int8",
                          download_root=str(Path(data_dir) / "speech-models"))
     segments, _ = model.transcribe(samples, language=language, word_timestamps=True,
