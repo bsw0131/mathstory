@@ -1,0 +1,166 @@
+"""Classify math narration and turn recognized objects into bounded drawing data."""
+
+import ast
+import math
+import operator
+import re
+
+
+VISUAL_NAMES = {
+    "curve": "함수 그래프", "geometry": "기하 도형", "proof": "논리의 연결",
+    "formula": "수식 전개", "definition": "정의 카드", "bars": "수치 비교",
+}
+LOGIC = r"먼저|가정하면|가정합니다|따라서|그러므로|왜냐하면|반면|예를 들어|결론적으로|정리하면|첫째|둘째|셋째"
+MATH_SYMBOLS = str.maketrans({"−": "-", "×": "*", "÷": "/", "π": "p", "²": "2", "³": "3"})
+FUNCTIONS = {"sin": math.sin, "cos": math.cos, "tan": math.tan, "sqrt": math.sqrt,
+             "log": math.log10, "ln": math.log, "exp": math.exp, "abs": abs}
+OPERATORS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
+             ast.Div: operator.truediv, ast.Pow: operator.pow}
+
+
+def function(expression):
+    compact = re.sub(r"\s+", "", expression.lower().replace("²", "^2").replace("³", "^3"))
+    compact = compact.translate(MATH_SYMBOLS).replace("^", "**")
+    compact = re.sub(r"(?<=\d)(?=[xp(])|(?<=[x)])(?=[x(\d])", "*", compact)
+    if len(compact) > 70:
+        return None
+    try:
+        tree = ast.parse(compact, mode="eval")
+    except (SyntaxError, ValueError):
+        return None
+
+    def compile_term(node):
+        if isinstance(node, ast.Constant) and type(node.value) in {float, int} and abs(node.value) <= 10000:
+            return lambda _x: node.value
+        if isinstance(node, ast.Name) and node.id in {"x", "p", "e"}:
+            if node.id == "x":
+                return lambda x: x
+            value = math.pi if node.id == "p" else math.e
+            return lambda _x: value
+        if isinstance(node, ast.UnaryOp) and type(node.op) in {ast.UAdd, ast.USub}:
+            child = compile_term(node.operand)
+            sign = -1 if isinstance(node.op, ast.USub) else 1
+            return lambda x: sign * child(x)
+        if isinstance(node, ast.BinOp) and type(node.op) in OPERATORS:
+            left, right = compile_term(node.left), compile_term(node.right)
+            operation = OPERATORS[type(node.op)]
+
+            def evaluate(x):
+                a, b = left(x), right(x)
+                if isinstance(node.op, ast.Pow) and (abs(b) > 12 or abs(a) > 10000):
+                    raise ValueError
+                return operation(a, b)
+
+            return evaluate
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and node.func.id in FUNCTIONS and len(node.args) == 1 and not node.keywords):
+            body = compile_term(node.args[0])
+            fn = FUNCTIONS[node.func.id]
+            return lambda x: fn(body(x))
+        raise ValueError
+
+    try:
+        return compile_term(tree.body)
+    except (ValueError, RecursionError):
+        return None
+
+
+def curve_segments(expression):
+    model = function(expression)
+    if model is None:
+        return []
+    chunks, current = [], []
+    for step in range(181):
+        x = (step - 90) / 30
+        try:
+            y = model(x)
+            if not isinstance(y, (float, int)) or not math.isfinite(y) or abs(y) > 12:
+                raise ValueError
+        except (ArithmeticError, TypeError, ValueError):
+            y = None
+        if y is None or current and abs(y - current[-1][1]) > 6:
+            if len(current) > 1:
+                chunks.append(current)
+            current = []
+        if y is not None:
+            current.append((x, y))
+    if len(current) > 1:
+        chunks.append(current)
+    return chunks
+
+
+def math_visual(text):
+    text = " ".join(text.split())
+    if not text:
+        return None
+    graph = re.search(r"(?:\by|f\s*\(x\))\s*=\s*([0-9A-Za-zπ().^²³+−\-*/×÷\s]{1,70})", text, re.IGNORECASE)
+    if graph:
+        expression = graph[1].strip().rstrip(".")
+        segments = curve_segments(expression)
+        if segments:
+            largest = max(abs(y) for points in segments for _, y in points)
+            bound = next((value for value in (1, 2, 4, 6, 8, 12) if value >= largest), 12)
+            return {"kind": "curve", "title": "함수의 그래프", "formula": "y = " + expression,
+                    "segments": segments, "bound": bound}
+    if re.search(r"피타고라스|직각\s*삼각형", text):
+        return {"kind": "geometry", "title": "직각삼각형의 세 변", "shape": "right",
+                "formula": "a² + b² = c²" if re.search(r"피타고라스|제곱|빗변", text) else "",
+                "labels": ["a", "b", "c"]}
+    if re.search(r"원(?:의|에서|을|은)|반지름|원주율", text) and re.search(r"반지름|넓이|지름|둘레", text):
+        formula = "A = πr²" if "넓이" in text else "C = 2πr" if "둘레" in text or "원주" in text else "d = 2r" if "지름" in text else ""
+        return {"kind": "geometry", "title": "원의 넓이" if "넓이" in text else "원과 반지름",
+                "shape": "circle", "formula": formula, "labels": ["r"],
+                "rotate_radius": bool(re.search(r"반지름.*(?:움직|회전|돌)", text))}
+    if "직사각형" in text and re.search(r"넓이|가로|세로", text):
+        return {"kind": "geometry", "title": "직사각형의 넓이", "shape": "rectangle",
+                "formula": "A = w × h" if "넓이" in text else "", "labels": ["w", "h"]}
+    if re.search(r"삼각형", text) and re.search(r"밑변|높이|넓이", text):
+        return {"kind": "geometry", "title": "삼각형의 넓이", "shape": "triangle",
+                "formula": "A = bh / 2" if "넓이" in text else "", "labels": ["b", "h"]}
+    equations = re.findall(r"(?<!\w)(?:[0-9a-dxX][0-9a-dxX ^²³+−\-×÷*/().]*?)\s*=\s*"
+                           r"[0-9a-dxX+−\-][0-9a-dxX ^²³+−\-×÷*/().]*", text)
+    equations = [equation.strip().rstrip(".") for equation in equations if len(equation.strip()) <= 44]
+    arithmetic = re.search(r"(\d{1,6})(?:과|와|에|에서)\s*(\d{1,6})(?:을|를|으로|로)?\s*"
+                           r"(곱하면|더하면|빼면|나누면)\s*(-?\d{1,9}(?:\.\d+)?)", text)
+    if arithmetic and not equations:
+        a, b, verb, value = arithmetic.groups()
+        sign = {"곱하면": "×", "더하면": "+", "빼면": "−", "나누면": "÷"}[verb]
+        equations = [f"{a} {sign} {b} = {value}"]
+    if equations:
+        return {"kind": "formula", "title": "식의 계산" if len(equations) == 1 else "수식의 전개",
+                "lines": equations[:4]}
+    if re.search(r"가정|전제|왜냐하면", text) and re.search(r"따라서|그러므로|결론", text):
+        steps = [s.strip(" .!?。") for s in re.split(r"(?<=[.!?。])\s+|(?=따라서|그러므로|결론적으로)", text)]
+        steps = [step for step in steps if 3 <= len(step) <= 52]
+        if 2 <= len(steps) <= 4:
+            return {"kind": "proof", "title": "전제에서 결론까지", "lines": steps}
+    definition = re.search(r"^(.{1,18}?)란\s+([^.!?。]{4,56})", text)
+    if definition:
+        return {"kind": "definition", "title": definition[1].strip() + "란?", "lines": [definition[2].strip()]}
+    return None
+
+
+def group_beats(lines, count):
+    if len(lines) <= count:
+        return lines + [""] * (count - len(lines))
+    markers = [bool(re.match(LOGIC, line)) or math_visual(line) is not None for line in lines]
+    sizes = [max(1, len(line)) for line in lines]
+    groups = []
+    start = 0
+    remaining = sum(sizes)
+    for group in range(count - 1):
+        limit = len(lines) - (count - group - 1)
+        target = remaining / (count - group)
+        size, options = 0, []
+        for end in range(start + 1, limit + 1):
+            size += sizes[end - 1]
+            penalty = abs(size - target) / max(1, target) - (0.22 if markers[end] else 0)
+            options.append((penalty, end, size))
+            if size > target * 1.55:
+                break
+        _, end, consumed = min(options)
+        groups.append(" ".join(lines[start:end]))
+        remaining -= consumed
+        start = end
+    groups.append(" ".join(lines[start:]))
+    return groups
