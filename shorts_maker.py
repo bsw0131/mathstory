@@ -1,4 +1,6 @@
 import json
+import hashlib
+import importlib.util
 import math
 from html import unescape
 from http.client import IncompleteRead
@@ -8,6 +10,7 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -21,12 +24,14 @@ from urllib.request import Request, urlopen
 import uuid
 
 from shorts_timing import align_script, focus_frame, spoken_characters, transcribe_narration
+from shorts_math import VISUAL_NAMES, group_beats, math_visual
 
 
 FPS = 30
 SHORTS = "숏츠"
 LONGFORM = "롱폼"
 FORMAT_LIMITS = {SHORTS: 59, LONGFORM: 3600}
+MATH_ENGINES = ("자동 선택", "Manim 우선", "기본 벡터")
 MAX_CLIP_BYTES = 180 * 1024 * 1024
 MEDIA_PATTERNS = "*.mp4 *.mov *.mkv *.webm *.jpg *.jpeg *.png *.webp"
 STILL_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp"}
@@ -97,10 +102,7 @@ def scene_texts(script, count, video_format=SHORTS):
     lines = planning_lines(script, video_format)
     if not lines:
         return [""] * count
-    if len(lines) < count:
-        return lines + [""] * (count - len(lines))
-    return [" ".join(lines[index * len(lines) // count:(index + 1) * len(lines) // count])
-            for index in range(count)]
+    return group_beats(lines, count)
 
 
 def automatic_plan(script, seconds, video_format=SHORTS):
@@ -109,6 +111,10 @@ def automatic_plan(script, seconds, video_format=SHORTS):
         raise ValueError("대본을 먼저 입력해 주세요.")
     count = min(len(lines), max(1, min(240 if video_format == LONGFORM else 10,
                                       round(seconds / (9 if video_format == LONGFORM else 7)))))
+    math_units = sum(math_visual(line) is not None for line in lines)
+    if math_units:
+        count = min(len(lines), max(count, min(240 if video_format == LONGFORM else 14,
+                                               math_units, max(1, seconds // 3))))
     scenes = []
     seen = set()
     for passage in scene_texts(script, count, video_format):
@@ -129,10 +135,13 @@ def automatic_plan(script, seconds, video_format=SHORTS):
             query = next((word for word in usable if word not in seen), "")
             query = (query or (usable[0] if usable else "abstract background"))[:100]
         seen.add(query)
-        scenes.append({"query": query, "seconds": max(1, len(passage))})
+        spec = scene_math(passage, {})
+        scenes.append({"query": query, "seconds": max(1, len(passage)),
+                       "visual": VISUAL_NAMES[spec["kind"]] if spec else "설명 또는 관련 자료"})
     timed = read_plan(json.dumps({"scenes": scenes}), seconds)
-    return json.dumps({"scenes": [{"query": query, "seconds": round(frames / FPS, 3)}
-                                   for query, frames in timed]}, indent=2, ensure_ascii=False)
+    return json.dumps({"scenes": [{"query": query, "seconds": round(frames / FPS, 3),
+                                    "visual": original["visual"]}
+                                   for (query, frames), original in zip(timed, scenes)]}, indent=2, ensure_ascii=False)
 
 
 SUBTITLE_STYLES = """[Script Info]
@@ -498,10 +507,32 @@ def scene_card(passage, script, edit):
     concept = edit.get("concept", "").strip()
     if concept:
         whole = explanation_card(concept, script)
-        return whole or ("", wrap_complete_sentence(concept))
+        return whole or native_math_card(scene_math(concept, {})) or ("", wrap_complete_sentence(concept))
     # A single interpretable event gets the frame. Narration still uses the complete passage.
     return next((card for sentence in script_lines(passage)
-                 if (card := explanation_card(sentence, script))), None) or explanation_card(passage, script)
+                 if (card := explanation_card(sentence, script))), None) or explanation_card(passage, script) or native_math_card(scene_math(passage, {}))
+
+
+def scene_math(passage, edit):
+    text = edit.get("concept", "").strip() or passage
+    whole = math_visual(text)
+    if whole and whole["kind"] in {"proof", "formula"} and len(whole["lines"]) > 1:
+        return whole
+    return next((shape for line in script_lines(text) if (shape := math_visual(line))), None) or whole
+
+
+def native_math_card(spec):
+    if spec is None:
+        return None
+    kind = spec["kind"]
+    if kind == "geometry":
+        return spec["title"], [spec["formula"]], "geometry-" + spec["shape"]
+    if kind == "curve":
+        return spec["title"], [spec["formula"], spec["segments"], spec["bound"]], "computed-curve"
+    if kind in {"formula", "proof"}:
+        return spec["title"], spec["lines"], "steps" if len(spec["lines"]) > 1 else (
+            "single-formula" if kind == "formula" else "steps")
+    return spec["title"], wrap_complete_sentence(spec["lines"][0])
 
 
 def polygon(points):
@@ -598,7 +629,7 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None):
     after_title = window // 5
     reveal_mark = window * 3 // 5 if not window or focus_at is None else min(
         max(after_title, focus_at), max(after_title, frames - 12))
-    formula = lines[0] if variant == "riemann" else (
+    formula = lines[0] if variant in {"riemann", "single-formula"} else (
         " ".join(lines) if (title.endswith("예시") or title == "곱에서 두 소수 찾기")
         and "=" in " ".join(lines) else None)
     compact = not variant and not formula and title != "소수란?"
@@ -680,6 +711,37 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None):
         text(956, 105, formula, color=WARM_ORANGE, start=after_title, type_on=True)
         for index, line in enumerate(lines[1:]):
             text(1082 + 83 * index, 66, line, start=reveal_mark)
+    elif variant and variant.startswith("geometry-"):
+        shape = variant.removeprefix("geometry-")
+        if shape == "circle":
+            outline = [(522 + 160 * math.cos(a * math.tau / 64),
+                        810 + 160 * math.sin(a * math.tau / 64)) for a in range(65)]
+            draw(rectangle(522, 808, 682, 812), MUTED_LABEL, start=reveal_mark)
+            text(780, 39, "r", x=609, start=reveal_mark)
+        elif shape == "rectangle":
+            outline = [(305, 685), (738, 685), (738, 925), (305, 925), (305, 685)]
+            text(959, 37, "w", start=reveal_mark)
+            text(800, 37, "h", x=270, start=reveal_mark)
+        else:
+            vertex = (302 if shape == "right" else 459, 676)
+            outline = [(302, 926), (742, 926), vertex, (302, 926)]
+            text(964, 38, "a" if shape == "right" else "b", start=reveal_mark)
+            if shape == "right":
+                draw(rectangle(302, 893, 339, 898), MUTED_LABEL, start=reveal_mark)
+                draw(rectangle(335, 893, 340, 926), MUTED_LABEL, start=reveal_mark)
+                text(807, 38, "b", x=274, start=reveal_mark)
+                text(782, 38, "c", x=555, start=reveal_mark)
+            else:
+                draw(rectangle(vertex[0], 686, vertex[0] + 3, 926), MUTED_LABEL, start=reveal_mark)
+                text(807, 38, "h", x=vertex[0] + 25, start=reveal_mark)
+        trace(outline, after_title, 18)
+        if lines[0]:
+            text(1139, 106, lines[0], color=WARM_ORANGE, start=reveal_mark, type_on=True)
+    elif variant == "computed-curve":
+        display, segments, bound = lines
+        for segment in segments:
+            plot(segment, [-3, -2, -1, 0, 1, 2, 3], [-bound, 0, bound])
+        text(1110, 98, display, start=after_title, color=WARM_ORANGE, type_on=True)
     elif variant == "primes":
         points = [(0, 0)]
         count = 0
@@ -1170,6 +1232,44 @@ def split_inputs(paths, final_filter, video_format=SHORTS):
     return [*inputs, "-filter_complex", ";".join(layers), "-map", "[out]"]
 
 
+def render_math_clip(spec, folder, video_format, frames, motion, preference, report):
+    if preference == "기본 벡터":
+        return None
+    if spec["kind"] == "curve":
+        engines = ("manim", "matplotlib") if preference == "Manim 우선" else ("matplotlib", "manim")
+    else:
+        engines = ("manim",)
+    worker = Path(__file__).with_name("shorts_math_render.py")
+    for engine in engines:
+        if importlib.util.find_spec(engine) is None:
+            continue
+        duration = min(2.65, frames / FPS) if motion else min(0.25, frames / FPS)
+        payload = {"engine": engine, "spec": spec, "horizontal": video_format == LONGFORM,
+                   "duration": duration, "animate": motion}
+        encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+        digest = hashlib.sha256(worker.read_bytes() + encoded.encode("utf-8")).hexdigest()[:24]
+        destination = folder / (digest + (".mp4" if engine == "manim" else ".gif"))
+        if destination.is_file() and destination.stat().st_size:
+            return destination
+        request = folder / f"{digest}.json"
+        request.write_text(encoded, encoding="utf-8")
+        report(f"{'Manim' if engine == 'manim' else 'Matplotlib'} 수학 애니메이션 생성 중")
+        env = {**os.environ, "MPLCONFIGDIR": str(folder)}
+        try:
+            result = subprocess.run(
+                [sys.executable, str(worker), str(request), str(destination)],
+                cwd=folder, env=env, capture_output=True, timeout=120,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            if result.returncode == 0 and destination.is_file() and destination.stat().st_size:
+                return destination
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        destination.unlink(missing_ok=True)
+    report("수학 장면을 기본 벡터로 생성 중")
+    return None
+
+
 def scene_timeline(scenes, passages, edits, narration, video_format=SHORTS):
     limit = FORMAT_LIMITS[video_format]
     if narration:
@@ -1193,7 +1293,7 @@ def scene_timeline(scenes, passages, edits, narration, video_format=SHORTS):
 def render(output, scenes, media, seconds, report, *,
            script="", motion=False, captions=False, cards=False, overrides=None, pixabay_key="",
            title=None, edits=None, narration=None, include_voice=True, preview_index=None,
-           asset_cache=None, cache_dir=None, video_format=SHORTS):
+           asset_cache=None, cache_dir=None, video_format=SHORTS, math_engine=MATH_ENGINES[0]):
     executable = find_ffmpeg()
     output = output.resolve()
     temp_output = output.with_name(f".shorts-{uuid.uuid4().hex}.mp4")
@@ -1236,6 +1336,14 @@ def render(output, scenes, media, seconds, report, *,
                 report(f"장면 {index + 1}/{len(scenes)} 처리 중" + (f" · {query}" if query else ""))
                 fixed_source = overrides.get(scene_key)
                 card = scene_card(passage, script, edit) if (cards or edit.get("concept")) and not media and not fixed_source else None
+                math_clip = None
+                if card:
+                    spec = scene_math(passage, edit)
+                    if spec:
+                        if edit.get("heading"):
+                            spec = {**spec, "title": edit["heading"]}
+                        math_clip = render_math_clip(spec, cache_dir or work, video_format, frames,
+                                                     motion, math_engine, report)
                 if fixed_source:
                     paths = [Path(path).resolve() for path in fixed_source]
                     source = paths[0]
@@ -1279,7 +1387,7 @@ def render(output, scenes, media, seconds, report, *,
                         ) if part))
                     else:
                         card = fallback_card(passage, query, script)
-                if card:
+                if card and not math_clip:
                     report(f"장면 {index + 1}/{len(scenes)} · 설명 카드")
                     write_card(work / f"card-{index:02d}.ass", card, frames, motion,
                                heading=edit.get("heading"), focus_at=focus_at)
@@ -1296,12 +1404,23 @@ def render(output, scenes, media, seconds, report, *,
                 split = fixed_source and len(paths) > 1
                 still = not card and not split and source.suffix.lower() in STILL_SUFFIXES
                 video_filter = scene_filters(passage, frames, index, len(scenes),
-                                             motion and not split, captions, still, bool(card), bool(headline), video_format)
+                                             motion and not split and not math_clip, captions, still,
+                                             bool(card and not math_clip), bool(headline), video_format)
+                if math_clip:
+                    delay = 0 if focus_at is None or not motion else max(0, (focus_at - 18) / FPS)
+                    delay = min(delay, max(0, frames / FPS - 1.6))
+                    video_filter = (f"tpad=start_mode=clone:start_duration={delay:.3f}:stop_mode=clone:"
+                                    f"stop_duration={frames / FPS:.3f}," + video_filter)
                 if split:
                     input_args = split_inputs(paths, video_filter, video_format)
                 else:
                     canvas = "1920x1080" if video_format == LONGFORM else "1080x1920"
-                    inputs = ["-f", "lavfi", "-i", f"color=c=0x0C0E12:s={canvas}:r=30"] if card else media_input(source)
+                    if math_clip:
+                        inputs = (["-ignore_loop", "1"] if math_clip.suffix == ".gif" else []) + ["-i", str(math_clip)]
+                    elif card:
+                        inputs = ["-f", "lavfi", "-i", f"color=c=0x0C0E12:s={canvas}:r=30"]
+                    else:
+                        inputs = media_input(source)
                     input_args = [*inputs, "-map", "0:v:0", "-vf", video_filter]
                 ffmpeg(executable, [
                     *input_args, "-an",
@@ -1402,6 +1521,10 @@ class App:
         ttk.Checkbutton(options, text="장면 효과·전환", variable=self.motion).pack(side="left")
         ttk.Checkbutton(options, text="대본 자막", variable=self.captions).pack(side="left", padx=12)
         ttk.Checkbutton(options, text="수식·설명 카드", variable=self.cards).pack(side="left")
+        self.math_engine = tk.StringVar(value=MATH_ENGINES[0])
+        ttk.Combobox(options, textvariable=self.math_engine, values=MATH_ENGINES,
+                     state="readonly", width=13).pack(side="right")
+        ttk.Label(options, text="수학 렌더러").pack(side="right", padx=5)
         sources = ttk.Frame(form)
         sources.pack(fill="x", pady=(8, 0))
         ttk.Button(sources, text="장면 편집·미리보기", command=self.edit_scene_media).pack(side="left")
@@ -1434,6 +1557,8 @@ class App:
             self.top_title.insert(0, saved.get("title", ""))
             self.video_format.set(saved.get("video_format", SHORTS) if saved.get("video_format") in FORMAT_LIMITS else SHORTS)
             self.auto_seconds.set(bool(saved.get("auto_seconds", True)))
+            if saved.get("math_engine") in MATH_ENGINES:
+                self.math_engine.set(saved["math_engine"])
             self.seconds.set(saved["seconds"])
             self.overrides = {(row["scene"], row["query"], row["passage"]): tuple(row["paths"])
                               for row in saved.get("verified_scene_files", [])
@@ -1461,7 +1586,8 @@ class App:
                                for (index, query, passage), values in list(self.edits.items())[-30:]]
                 json.dump({"script": script, "seconds": seconds, "title": self.top_title.get().strip(),
                            "verified_scene_files": scene_files, "scene_edits": scene_edits,
-                           "video_format": self.video_format.get(), "auto_seconds": self.auto_seconds.get()},
+                           "video_format": self.video_format.get(), "auto_seconds": self.auto_seconds.get(),
+                           "math_engine": self.math_engine.get()},
                           file, ensure_ascii=False)
             try:
                 os.replace(pending, self.draft)
@@ -1761,11 +1887,14 @@ class App:
                 paths = self.overrides.get(key, ())
                 current = self.edits.get(key, {})
                 card = scene_card(passage, script, current) if self.cards.get() or current.get("concept") else None
+                spec = scene_math(passage, current) if card else None
                 if len(paths) > 1:
                     label = f"{len(paths)}분할"
                 elif paths:
                     label = Path(paths[0]).name
-                elif card and len(card) == 3:
+                elif spec:
+                    label = VISUAL_NAMES[spec["kind"]]
+                elif card and len(card) == 3 and card[2] in {"compare", "steps"}:
                     label = f"{len(card[1])}분할 설명"
                 else:
                     label = "설명 카드" if card else "자동 검색"
@@ -1891,7 +2020,7 @@ class App:
                 "cards": self.cards.get(), "overrides": dict(self.overrides), "pixabay_key": pixabay_key,
                 "title": self.top_title.get().strip(), "edits": dict(self.edits),
                 "narration": self.narration, "include_voice": self.include_voice.get(),
-                "video_format": self.video_format.get()}
+                "video_format": self.video_format.get(), "math_engine": self.math_engine.get()}
 
     def start(self):
         if self.busy:
