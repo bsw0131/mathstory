@@ -24,6 +24,9 @@ from shorts_timing import align_script, focus_frame, spoken_characters, transcri
 
 
 FPS = 30
+SHORTS = "숏츠"
+LONGFORM = "롱폼"
+FORMAT_LIMITS = {SHORTS: 59, LONGFORM: 3600}
 MAX_CLIP_BYTES = 180 * 1024 * 1024
 MEDIA_PATTERNS = "*.mp4 *.mov *.mkv *.webm *.jpg *.jpeg *.png *.webp"
 STILL_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp"}
@@ -61,7 +64,11 @@ PLAN_INSTRUCTIONS = (
 
 
 def prompt_for(script, seconds):
-    return f"{PLAN_INSTRUCTIONS}\nTotal: {seconds} seconds.\nScript:\n{script}"
+    instructions = PLAN_INSTRUCTIONS
+    if seconds > FORMAT_LIMITS[SHORTS]:
+        maximum = min(120, max(12, round(seconds / 8)))
+        instructions = instructions.replace("3 to 10 scenes", f"3 to {maximum} scenes")
+    return f"{instructions}\nTotal: {seconds} seconds.\nScript:\n{script}"
 
 
 def script_lines(script):
@@ -69,8 +76,25 @@ def script_lines(script):
             if line.strip() and not re.fullmatch(r"(?:유튜브\s*)?쇼츠\s*대본(?:\s*[|｜].*)?|제목\s*[:：].*", line.strip())]
 
 
-def scene_texts(script, count):
+def planning_lines(script, video_format):
     lines = script_lines(script)
+    if video_format == LONGFORM:
+        # Long prose without punctuation still needs places to change scenes.
+        return [part for line in lines for part in wrap_complete_sentence(line, width=7800)]
+    return lines
+
+
+def estimated_seconds(script):
+    lines = script_lines(script)
+    visible = " ".join(lines)
+    hangul = len(re.findall(r"[가-힣]", visible))
+    latin = len(re.findall(r"[A-Za-z]+|\d+(?:\.\d+)?", visible))
+    pauses = max(0, len(lines) - 1) * 0.42 + len(re.findall(r"[,，;；]", visible)) * 0.19
+    return max(5, math.ceil(hangul / 4.7 + latin / 2.5 + pauses + 1.0))
+
+
+def scene_texts(script, count, video_format=SHORTS):
+    lines = planning_lines(script, video_format)
     if not lines:
         return [""] * count
     if len(lines) < count:
@@ -79,14 +103,15 @@ def scene_texts(script, count):
             for index in range(count)]
 
 
-def automatic_plan(script, seconds):
-    lines = script_lines(script)
+def automatic_plan(script, seconds, video_format=SHORTS):
+    lines = planning_lines(script, video_format)
     if not lines:
         raise ValueError("대본을 먼저 입력해 주세요.")
-    count = min(len(lines), max(1, min(10, round(seconds / 7))))
+    count = min(len(lines), max(1, min(240 if video_format == LONGFORM else 10,
+                                      round(seconds / (9 if video_format == LONGFORM else 7)))))
     scenes = []
     seen = set()
-    for passage in scene_texts(script, count):
+    for passage in scene_texts(script, count, video_format):
         text = passage.lower()
         possible = []
         for keywords, query in VISUAL_KEYWORDS:
@@ -233,12 +258,12 @@ def subtitle_cues(text):
     return cues
 
 
-def wrap_complete_sentence(sentence):
+def wrap_complete_sentence(sentence, width=CAPTION_MAX_WIDTH):
     lines = []
     current = ""
     for word in sentence.split():
         joined = f"{current} {word}" if current else word
-        if current and caption_width(joined) > CAPTION_MAX_WIDTH:
+        if current and caption_width(joined) > width:
             lines.append(current)
             current = word
         else:
@@ -754,9 +779,46 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None):
     path.write_text(SUBTITLE_STYLES + "\n".join(events) + "\n", encoding="utf-8")
 
 
-def scene_filters(passage, frames, index, count, motion, captions, still=False, card=False, title=False):
+def landscape_overlays(path, kind, *, wide_card=False):
+    original = path.read_text(encoding="utf-8")
+    rows = original.replace("PlayResX: 1080", "PlayResX: 1920").replace(
+        "PlayResY: 1920", "PlayResY: 1080").splitlines()
+    scale_x = {"card": 1.28 if wide_card else 0.82, "caption": 0.73, "title": 1.05}[kind]
+    anchor_x = 540 if kind == "caption" else 522
+
+    def x_coord(x):
+        return round(960 + (x - anchor_x) * scale_x)
+
+    def y_coord(y):
+        return round(y * 1080 / 1920)
+
+    for index, row in enumerate(rows):
+        if not row.startswith("Dialogue: "):
+            continue
+        fields = row.split(",", 9)
+        text = fields[-1]
+        if r"\p1" in text:
+            tags, drawing = text.split("}", 1)
+            if kind == "title":
+                drawing = re.sub(r"(-?\d+) (-?\d+)", lambda m: f"{round(int(m[1])*1920/1080)} {y_coord(int(m[2]))}", drawing)
+            else:
+                drawing = re.sub(r"(-?\d+) (-?\d+)", lambda m: f"{x_coord(int(m[1]))} {y_coord(int(m[2]))}", drawing)
+            text = tags + "}" + drawing
+        else:
+            text = re.sub(r"\\pos\((-?\d+),(-?\d+)\)", lambda m: fr"\pos({x_coord(int(m[1]))},{y_coord(int(m[2]))})", text)
+        text = re.sub(r"\\clip\((-?\d+),(-?\d+),(-?\d+),(-?\d+)\)",
+                      lambda m: fr"\clip({x_coord(int(m[1]))},{y_coord(int(m[2]))},{x_coord(int(m[3]))},{y_coord(int(m[4]))})", text)
+        text = re.sub(r"\\fs(\d+)", lambda m: fr"\fs{max(1, round(int(m[1]) * 0.66))}", text)
+        fields[-1] = text
+        rows[index] = ",".join(fields)
+    path.write_text("\n".join(rows) + "\n", encoding="utf-8")
+
+
+def scene_filters(passage, frames, index, count, motion, captions, still=False, card=False, title=False,
+                  video_format=SHORTS):
     zoom_photo = motion and still and not card and frames >= 45
-    size = "1440:2560" if zoom_photo else "1080:1920"
+    target = "1920:1080" if video_format == LONGFORM else "1080:1920"
+    size = ("2560:1440" if video_format == LONGFORM else "1440:2560") if zoom_photo else target
     filters = [f"scale={size}:force_original_aspect_ratio=increase:force_divisible_by=2",
                f"crop={size}", "setsar=1", "fps=30"]
     if card:
@@ -767,7 +829,7 @@ def scene_filters(passage, frames, index, count, motion, captions, still=False, 
             zoom_out = bool(re.search(r"전체|한눈|비교|마지막", passage)) or index % 2 == 1
             zoom = f"1.045-0.045*{eased}" if zoom_out else f"1+0.045*{eased}"
             filters.append(f"zoompan=z='{zoom}':x='(iw-iw/zoom)/2':y='(ih-ih/zoom)/2'"
-                           ":d=1:s=1080x1920:fps=30")
+                           f":d=1:s={target.replace(':', 'x')}:fps=30")
         fade = min(4, frames // 5)
         if fade:
             filters.append(f"fade=t=in:s=0:n={fade}")
@@ -787,13 +849,13 @@ def read_plan(raw, seconds):
         raw = raw.split("\n", 1)[-1][:-3].strip()
     try:
         scenes = json.loads(raw)["scenes"]
-        if not isinstance(scenes, list) or not 1 <= len(scenes) <= 10:
+        if not isinstance(scenes, list) or not 1 <= len(scenes) <= min(240, seconds * 2):
             raise ValueError
         queries = [scene["query"].strip() for scene in scenes]
         weights = [float(scene["seconds"]) for scene in scenes]
         if not all(1 <= len(query) <= 100 for query in queries):
             raise ValueError
-        if not all(0 < weight <= 120 for weight in weights):
+        if not all(0 < weight <= 1000000 for weight in weights):
             raise ValueError
     except (ValueError, TypeError, KeyError, AttributeError):
         raise ValueError("장면 목록의 JSON 형식을 확인해 주세요.") from None
@@ -918,6 +980,11 @@ def pixabay_media(query, key, *, video=False):
             item = {"id": f"pixabay-{video}-{hit['id']}", "title": tags, "url": page_url,
                     "user": {"name": hit.get("user", "")}, "license": "Pixabay Content License",
                     "license_url": PIXABAY_LICENSE, "provider": "Pixabay", "alternate_urls": urls[1:]}
+            if video:
+                best = next((entry for entry in files if entry.get("url") == urls[0]), {})
+                item["size"] = (best.get("width"), best.get("height"))
+            else:
+                item["size"] = (hit.get("imageWidth"), hit.get("imageHeight"))
             matches.append((item, urls[0]))
     return matches
 
@@ -975,7 +1042,7 @@ def commons_media(query, *, video=False):
         item = {"id": f"commons-{page['pageid']}", "url": page_url,
                 "title": title,
                 "user": {"name": author}, "license": label, "license_url": license_url,
-                "video": video}
+                "video": video, "size": (info.get("width"), info.get("height"))}
         original = info.get("url", "")
         original_parts = urlsplit(original)
         if (original != link and original_parts.scheme == "https"
@@ -1069,8 +1136,27 @@ def media_input(source):
     return ["-stream_loop", "-1", "-i", str(source)]
 
 
-def split_inputs(paths, final_filter):
+def media_fit(item, video_format):
+    width, height = item.get("size", (None, None))
+    if not width or not height:
+        return 1
+    return int((width >= height) != (video_format == LONGFORM))
+
+
+def split_inputs(paths, final_filter, video_format=SHORTS):
     count = len(paths)
+    if video_format == LONGFORM:
+        width = (1660 // count) // 2 * 2
+        inputs, layers = [], []
+        for index, path in enumerate(paths):
+            inputs.extend(media_input(path))
+            layers.append(f"[{index}:v:0]scale={width}:540:force_original_aspect_ratio=increase:"
+                          f"force_divisible_by=2,crop={width}:540,setsar=1,fps=30,"
+                          f"pad={width + 12}:540:6:0:0x0B1529[p{index}]")
+        stack = "".join(f"[p{index}]" for index in range(count))
+        layers.append(f"{stack}hstack=inputs={count},pad=1920:1080:(ow-iw)/2:235:0x0B1529,"
+                      f"{final_filter}[out]")
+        return [*inputs, "-filter_complex", ";".join(layers), "-map", "[out]"]
     height = (900 // count) // 2 * 2
     inputs, layers = [], []
     for index, path in enumerate(paths):
@@ -1084,9 +1170,12 @@ def split_inputs(paths, final_filter):
     return [*inputs, "-filter_complex", ";".join(layers), "-map", "[out]"]
 
 
-def scene_timeline(scenes, passages, edits, narration):
+def scene_timeline(scenes, passages, edits, narration, video_format=SHORTS):
+    limit = FORMAT_LIMITS[video_format]
     if narration:
         _, words, duration = narration
+        if duration > limit:
+            raise ValueError(f"{video_format} 내레이션은 {limit}초까지 사용할 수 있습니다.")
         cue_text = [[" ".join(lines) for lines, _ in subtitle_cues(passage)] for passage in passages]
         return align_script(cue_text, words, duration, FPS)
     result = []
@@ -1096,15 +1185,15 @@ def scene_timeline(scenes, passages, edits, narration):
         frames = round(edit["seconds"] * FPS) if edit.get("seconds") else frames
         result.append({"frames": frames, "offset": offset})
         offset += frames
-    if not 5 * FPS <= offset <= 59 * FPS:
-        raise ValueError("장면 길이의 합계를 5~59초로 맞춰 주세요.")
+    if not 5 * FPS <= offset <= limit * FPS:
+        raise ValueError(f"{video_format} 장면 길이의 합계를 5~{limit}초로 맞춰 주세요.")
     return result
 
 
 def render(output, scenes, media, seconds, report, *,
            script="", motion=False, captions=False, cards=False, overrides=None, pixabay_key="",
            title=None, edits=None, narration=None, include_voice=True, preview_index=None,
-           asset_cache=None, cache_dir=None):
+           asset_cache=None, cache_dir=None, video_format=SHORTS):
     executable = find_ffmpeg()
     output = output.resolve()
     temp_output = output.with_name(f".shorts-{uuid.uuid4().hex}.mp4")
@@ -1114,11 +1203,11 @@ def render(output, scenes, media, seconds, report, *,
         count = min(len(media), seconds * 2)
         scenes = [("", ((index + 1) * seconds * FPS // count)
                    - (index * seconds * FPS // count)) for index in range(count)]
-    passages = scene_texts(script, len(scenes))
+    passages = scene_texts(script, len(scenes), video_format)
     headline = video_headline(script, title or "") if title is not None else ""
     overrides = overrides or {}
     edits = edits or {}
-    timeline = scene_timeline(scenes, passages, edits, narration)
+    timeline = scene_timeline(scenes, passages, edits, narration, video_format)
     if preview_index is not None and not 0 <= preview_index < len(scenes):
         raise ValueError("미리 볼 장면을 선택해 주세요.")
     search_results = {}
@@ -1157,7 +1246,8 @@ def render(output, scenes, media, seconds, report, *,
                     sources.append(f"장면 {index + 1} | {source.name} | 사용자가 CC0 또는 전 세계 퍼블릭 도메인 확인")
                 elif not card:
                     item = None
-                    saved = asset_cache.get((scene_key, bool(pixabay_key))) if asset_cache is not None else None
+                    asset_key = (scene_key, bool(pixabay_key), video_format)
+                    saved = asset_cache.get(asset_key) if asset_cache is not None else None
                     if saved and Path(saved[1]).is_file():
                         item, source = saved
                     routes = [("Wikimedia Commons", True), ("Wikimedia Commons", False)]
@@ -1170,13 +1260,14 @@ def render(output, scenes, media, seconds, report, *,
                                 search_results[cache_key] = (pixabay_media(query, pixabay_key, video=is_video)
                                                              if provider == "Pixabay"
                                                              else commons_media(query, video=is_video))
-                            choices = sorted(search_results[cache_key], key=lambda choice: choice[0]["id"] in used)
+                            choices = sorted(search_results[cache_key], key=lambda choice: (
+                                choice[0]["id"] in used, media_fit(choice[0], video_format)))
                             if choices:
                                 source = ((cache_dir / uuid.uuid4().hex).with_suffix(".webm" if is_video else ".jpg")
                                           if cache_dir else work / ("source.webm" if is_video else "source.jpg"))
                                 item = download_stock(choices, source, provider, query)
                                 if asset_cache is not None and cache_dir is not None:
-                                    asset_cache[(scene_key, bool(pixabay_key))] = (item, source)
+                                    asset_cache[asset_key] = (item, source)
                                 break
                         except RuntimeError:
                             search_results.setdefault(cache_key, [])
@@ -1197,14 +1288,20 @@ def render(output, scenes, media, seconds, report, *,
                     write_subtitles(work / f"caption-{index:02d}.ass", passage, frames, timing.get("ranges"))
                 if headline:
                     write_headline(work / f"title-{index:02d}.ass", headline, frames, media=not bool(card))
+                if video_format == LONGFORM:
+                    for kind in ("card", "caption", "title"):
+                        overlay = work / f"{kind}-{index:02d}.ass"
+                        if overlay.is_file():
+                            landscape_overlays(overlay, kind, wide_card=bool(card and len(card) == 3))
                 split = fixed_source and len(paths) > 1
                 still = not card and not split and source.suffix.lower() in STILL_SUFFIXES
                 video_filter = scene_filters(passage, frames, index, len(scenes),
-                                             motion and not split, captions, still, bool(card), bool(headline))
+                                             motion and not split, captions, still, bool(card), bool(headline), video_format)
                 if split:
-                    input_args = split_inputs(paths, video_filter)
+                    input_args = split_inputs(paths, video_filter, video_format)
                 else:
-                    inputs = ["-f", "lavfi", "-i", "color=c=0x0C0E12:s=1080x1920:r=30"] if card else media_input(source)
+                    canvas = "1920x1080" if video_format == LONGFORM else "1080x1920"
+                    inputs = ["-f", "lavfi", "-i", f"color=c=0x0C0E12:s={canvas}:r=30"] if card else media_input(source)
                     input_args = [*inputs, "-map", "0:v:0", "-vf", video_filter]
                 ffmpeg(executable, [
                     *input_args, "-an",
@@ -1267,10 +1364,23 @@ class App:
         self.script.pack(fill="both", expand=True, pady=(4, 12))
         settings = ttk.Frame(form)
         settings.pack(fill="x")
-        ttk.Label(settings, text="영상 길이(초)").pack(side="left")
+        self.video_format = tk.StringVar(value=SHORTS)
+        format_picker = ttk.Combobox(settings, textvariable=self.video_format, state="readonly",
+                                     values=(SHORTS, LONGFORM), width=7)
+        format_picker.pack(side="left", padx=(0, 8))
+        format_picker.bind("<<ComboboxSelected>>", self.format_changed)
+        self.auto_seconds = tk.BooleanVar(value=True)
+        self.planned_length = None
+        ttk.Checkbutton(settings, text="길이 자동", variable=self.auto_seconds,
+                        command=self.format_changed).pack(side="left")
         self.seconds = tk.StringVar(value="45")
-        ttk.Spinbox(settings, from_=5, to=59, width=5, textvariable=self.seconds).pack(side="left", padx=8)
-        ttk.Label(settings, text="자동 자료 · CC0 / 전 세계 퍼블릭 도메인").pack(side="left")
+        self.length_box = ttk.Spinbox(settings, from_=5, to=59, width=6, textvariable=self.seconds,
+                                       state="readonly", command=self.format_changed)
+        self.length_box.pack(side="left", padx=5)
+        self.length_box.bind("<FocusOut>", self.manual_length_changed)
+        self.length_box.bind("<Return>", self.manual_length_changed)
+        self.format_note = ttk.Label(settings, text="초 · 9:16")
+        self.format_note.pack(side="left")
         ttk.Label(form, text="장면 계획 · 대본을 입력하면 자동 작성됩니다").pack(anchor="w", pady=(14, 0))
         self.plan = tk.Text(form, height=7, wrap="word", undo=True)
         self.plan.pack(fill="both", expand=True, pady=(4, 8))
@@ -1309,9 +1419,10 @@ class App:
         ttk.Checkbutton(voice, text="MP4에 음성 포함", variable=self.include_voice).pack(side="left")
         self.voice_label = ttk.Label(voice, text="선택 사항")
         self.voice_label.pack(side="left", padx=8)
-        self.status = ttk.Label(form, text="1080 × 1920 · 30 fps · 무음")
+        self.status = ttk.Label(form, text="")
         self.status.pack(anchor="w", pady=(12, 0))
         self.restore_draft()
+        self.refresh_format()
         self.script.edit_modified(False)
         self.script.bind("<<Modified>>", self.script_changed)
         self.root.protocol("WM_DELETE_WINDOW", self.close)
@@ -1321,6 +1432,8 @@ class App:
             saved = json.loads(self.draft.read_text(encoding="utf-8"))
             self.script.insert("1.0", saved["script"])
             self.top_title.insert(0, saved.get("title", ""))
+            self.video_format.set(saved.get("video_format", SHORTS) if saved.get("video_format") in FORMAT_LIMITS else SHORTS)
+            self.auto_seconds.set(bool(saved.get("auto_seconds", True)))
             self.seconds.set(saved["seconds"])
             self.overrides = {(row["scene"], row["query"], row["passage"]): tuple(row["paths"])
                               for row in saved.get("verified_scene_files", [])
@@ -1347,7 +1460,8 @@ class App:
                 scene_edits = [{"scene": index, "query": query, "passage": passage, "values": values}
                                for (index, query, passage), values in list(self.edits.items())[-30:]]
                 json.dump({"script": script, "seconds": seconds, "title": self.top_title.get().strip(),
-                           "verified_scene_files": scene_files, "scene_edits": scene_edits},
+                           "verified_scene_files": scene_files, "scene_edits": scene_edits,
+                           "video_format": self.video_format.get(), "auto_seconds": self.auto_seconds.get()},
                           file, ensure_ascii=False)
             try:
                 os.replace(pending, self.draft)
@@ -1382,6 +1496,7 @@ class App:
         self.busy = True
         self.voice_button.config(state="disabled")
         self.voice_label.config(text="PC에서 음성 분석 중")
+        max_duration = FORMAT_LIMITS[self.video_format.get()]
 
         def completed(result, error):
             self.busy = False
@@ -1393,11 +1508,13 @@ class App:
                 words, duration = result
                 self.narration = (Path(path), words, duration)
                 self.voice_label.config(text=f"{Path(path).name[:20]} · {duration:.1f}초")
+                self.format_changed()
 
         def worker():
             try:
                 words, duration = transcribe_narration(path, APP_DATA, find_ffmpeg(),
-                                                       "ko" if re.search(r"[가-힣]", script) else None)
+                                                       "ko" if re.search(r"[가-힣]", script) else None,
+                                                       max_duration=max_duration)
                 align_script([script_lines(script)], words, duration, FPS)
             except Exception as error:
                 self.root.after(0, completed, None, str(error))
@@ -1410,6 +1527,35 @@ class App:
         if not self.busy:
             self.narration = None
             self.voice_label.config(text="선택 사항")
+            self.format_changed()
+
+    def refresh_format(self):
+        mode = self.video_format.get()
+        limit = FORMAT_LIMITS[mode]
+        self.length_box.config(to=limit, state="readonly" if self.auto_seconds.get() or self.narration else "normal")
+        if self.auto_seconds.get() or self.narration:
+            script = self.script.get("1.0", "end-1c")
+            estimate = math.ceil(self.narration[2]) if self.narration else estimated_seconds(script)
+            self.seconds.set(str(min(limit, estimate)))
+        self.format_note.config(text="초 · 16:9" if mode == LONGFORM else "초 · 9:16")
+        resolution = "1920 × 1080" if mode == LONGFORM else "1080 × 1920"
+        self.status.config(text=f"{resolution} · 30 fps")
+        if self.auto_seconds.get() and not self.narration and estimated_seconds(
+                self.script.get("1.0", "end-1c")) > limit and mode == SHORTS:
+            self.status.config(text="대본 분량이 숏츠 59초를 넘습니다. 길게 읽으려면 롱폼을 선택하세요.")
+
+    def format_changed(self, _event=None):
+        self.refresh_format()
+        self.update_plan()
+
+    def manual_length_changed(self, _event=None):
+        if not self.auto_seconds.get() and not self.narration:
+            try:
+                script, seconds = self.inputs()
+                if script and self.planned_length != seconds:
+                    self.update_plan()
+            except ValueError:
+                pass
 
     def preview_cache(self):
         if self.preview_folder is None:
@@ -1434,13 +1580,16 @@ class App:
         if self.pending_plan is not None:
             self.root.after_cancel(self.pending_plan)
             self.pending_plan = None
+        self.refresh_format()
         try:
             script, seconds = self.inputs()
         except ValueError:
             return
-        self.set_plan(automatic_plan(script, seconds) if script else "")
+        self.set_plan(automatic_plan(script, seconds, self.video_format.get()) if script else "")
+        self.planned_length = seconds
         self.save_draft()
-        if script:
+        if script and not (self.video_format.get() == SHORTS and self.auto_seconds.get() and not self.narration
+                           and estimated_seconds(script) > FORMAT_LIMITS[SHORTS]):
             self.status.config(text="대본에서 장면 계획을 만들었습니다.")
 
     def plan_with_ollama(self):
@@ -1471,12 +1620,18 @@ class App:
 
     def inputs(self):
         script = self.script.get("1.0", "end-1c").strip()
-        try:
-            seconds = int(self.seconds.get())
-        except ValueError:
-            seconds = 0
-        if not 5 <= seconds <= 59:
-            raise ValueError("영상 길이는 5~59초로 입력해 주세요.")
+        limit = FORMAT_LIMITS[self.video_format.get()]
+        if self.narration:
+            seconds = min(limit, math.ceil(self.narration[2]))
+        elif self.auto_seconds.get():
+            seconds = min(limit, estimated_seconds(script))
+        else:
+            try:
+                seconds = int(self.seconds.get())
+            except ValueError:
+                seconds = 0
+        if not 5 <= seconds <= limit:
+            raise ValueError(f"영상 길이는 5~{limit}초로 입력해 주세요.")
         return script, seconds
 
     def copy_prompt(self):
@@ -1536,12 +1691,13 @@ class App:
             if self.pending_plan is not None:
                 self.update_plan()
             raw = self.plan.get("1.0", "end-1c").strip()
-            scenes = read_plan(raw or automatic_plan(script, seconds), seconds)
+            mode = self.video_format.get()
+            scenes = read_plan(raw or automatic_plan(script, seconds, mode), seconds)
         except ValueError as error:
             messagebox.showerror("장면별 자료", str(error), parent=self.root)
             return
         keys = [(index, query, passage) for index, ((query, _), passage) in enumerate(
-            zip(scenes, scene_texts(script, len(scenes)))
+            zip(scenes, scene_texts(script, len(scenes), mode))
         )]
         window = tk.Toplevel(self.root)
         window.title("장면 편집·미리보기")
@@ -1577,7 +1733,7 @@ class App:
                 entry.config(state="readonly")
 
         def timing_rows():
-            return scene_timeline(scenes, [key[2] for key in keys], self.edits, self.narration)
+            return scene_timeline(scenes, [key[2] for key in keys], self.edits, self.narration, mode)
 
         def update_detail(_event=None):
             selected = choices.curselection()
@@ -1658,8 +1814,8 @@ class App:
                         values["seconds"] = previous["seconds"]
                 elif "seconds" in values:
                     seconds_value = float(values["seconds"])
-                    if not math.isfinite(seconds_value) or not 0.5 <= seconds_value <= 59:
-                        raise ValueError("한 장면 길이는 0.5~59초 사이로 입력해 주세요.")
+                    if not math.isfinite(seconds_value) or not 0.5 <= seconds_value <= FORMAT_LIMITS[mode]:
+                        raise ValueError(f"한 장면 길이는 0.5~{FORMAT_LIMITS[mode]}초 사이로 입력해 주세요.")
                     values["seconds"] = seconds_value
                 if values:
                     self.edits[key] = values
@@ -1734,7 +1890,8 @@ class App:
         return {"script": script, "motion": self.motion.get(), "captions": self.captions.get(),
                 "cards": self.cards.get(), "overrides": dict(self.overrides), "pixabay_key": pixabay_key,
                 "title": self.top_title.get().strip(), "edits": dict(self.edits),
-                "narration": self.narration, "include_voice": self.include_voice.get()}
+                "narration": self.narration, "include_voice": self.include_voice.get(),
+                "video_format": self.video_format.get()}
 
     def start(self):
         if self.busy:
@@ -1749,10 +1906,11 @@ class App:
                 raise ValueError("대본 또는 장면 계획을 입력해 주세요.")
             if len(media) > seconds * 2:
                 raise ValueError("선택한 파일 수를 줄이거나 영상 길이를 늘려 주세요.")
-            scenes = [] if media else read_plan(raw or automatic_plan(script, seconds), seconds)
+            mode = self.video_format.get()
+            scenes = [] if media else read_plan(raw or automatic_plan(script, seconds, mode), seconds)
             settings = self.render_options(script, scenes, media)
             if scenes:
-                scene_timeline(scenes, scene_texts(script, len(scenes)), self.edits, self.narration)
+                scene_timeline(scenes, scene_texts(script, len(scenes), mode), self.edits, self.narration, mode)
             self.save_draft()
         except ValueError as error:
             messagebox.showerror("입력 확인", str(error))
