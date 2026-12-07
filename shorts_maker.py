@@ -24,7 +24,8 @@ from urllib.request import Request, urlopen
 import uuid
 
 from shorts_timing import align_script, focus_frame, spoken_characters, transcribe_narration
-from shorts_math import VISUAL_NAMES, group_beats, join_proof_lines, math_visual, step_frames
+from shorts_math import LATEX_BLOCK, VISUAL_NAMES, group_beats, join_proof_lines, latex_caption, math_visual, step_frames
+from shorts_fonts import FAMILY as TEXT_FAMILY, FONT_NAMES, find_font_directory
 
 
 FPS = 30
@@ -77,6 +78,7 @@ def prompt_for(script, seconds):
 
 
 def script_lines(script):
+    script = LATEX_BLOCK.sub(lambda match: " ".join(match[0].split()), script)
     return [line.strip() for line in re.split(r"\n+|(?<=[.!?。])\s+", script)
             if line.strip() and not re.fullmatch(r"(?:유튜브\s*)?쇼츠\s*대본(?:\s*[|｜].*)?|제목\s*[:：].*", line.strip())]
 
@@ -242,7 +244,7 @@ def caption_layout(words):
 
 def subtitle_cues(text):
     cues = []
-    for sentence in script_lines(text):
+    for sentence in script_lines(latex_caption(text)):
         words = sentence.split()
         while words:
             if len(words) == 1 or caption_width(" ".join(words)) <= 2 * CAPTION_MAX_WIDTH * CAPTION_FONT_SIZE / 59:
@@ -320,7 +322,7 @@ def headline_rows(title):
 
 
 def write_headline(path, title, frames, *, media):
-    rows = headline_rows(title)
+    rows = headline_rows(latex_caption(title))
     max_size = min(96, int(870 * CAPTION_FONT_SIZE / max(1, max(map(caption_width, rows)))))
     start = subtitle_time(0)
     end = subtitle_time(frames)
@@ -911,14 +913,15 @@ def landscape_overlays(path, kind, *, wide_card=False):
 
 
 def scene_filters(passage, frames, index, count, motion, captions, still=False, card=False, title=False,
-                  video_format=SHORTS, *, soft_transition=False):
+                  video_format=SHORTS, *, soft_transition=False, private_fonts=False):
     zoom_photo = motion and still and not card and frames >= 45
     target = "1920:1080" if video_format == LONGFORM else "1080:1920"
     size = ("2560:1440" if video_format == LONGFORM else "1440:2560") if zoom_photo else target
     filters = [f"scale={size}:force_original_aspect_ratio=increase:force_divisible_by=2",
                f"crop={size}", "setsar=1", "fps=30"]
+    suffix = ":fontsdir=fonts" if private_fonts else ""
     if card:
-        filters.append(f"ass=card-{index:02d}.ass")
+        filters.append(f"ass=card-{index:02d}.ass{suffix}")
     elif motion or soft_transition:
         if zoom_photo:
             eased = f"(1-cos(PI*min(on/{frames - 1},1)))/2"
@@ -933,9 +936,9 @@ def scene_filters(passage, frames, index, count, motion, captions, still=False, 
             if index < count - 1 or still:
                 filters.append(f"fade=t=out:s={frames-fade}:n={fade}{color}")
     if captions and passage:
-        filters.append(f"ass=caption-{index:02d}.ass")
+        filters.append(f"ass=caption-{index:02d}.ass{suffix}")
     if title:
-        filters.append(f"ass=title-{index:02d}.ass")
+        filters.append(f"ass=title-{index:02d}.ass{suffix}")
     filters.extend(["setsar=1", "format=yuv420p"])
     return ",".join(filters)
 
@@ -1272,6 +1275,8 @@ def render_math_clip(spec, folder, video_format, frames, motion, preference, rep
         return None
     if spec["kind"] == "curve":
         engines = ("manim", "matplotlib") if preference == "Manim 우선" else ("matplotlib", "manim")
+    elif spec["kind"] == "formula":
+        engines = ("manim", "matplotlib")
     else:
         engines = ("manim",)
     worker = Path(__file__).with_name("shorts_math_render.py")
@@ -1356,6 +1361,11 @@ def render(output, scenes, media, seconds, report, *,
     with workspace as temp:
         work = Path(temp)
         try:
+            font_source = find_font_directory()
+            if font_source:
+                (work / "fonts").mkdir()
+                for filename in FONT_NAMES:
+                    shutil.copyfile(font_source / filename, work / "fonts" / filename)
             temp_output.touch(exist_ok=False)
             concat = []
             for index, ((query, _), passage) in enumerate(zip(scenes, passages)):
@@ -1365,11 +1375,12 @@ def render(output, scenes, media, seconds, report, *,
                 frames = timing["frames"]
                 scene_key = (index, query, passage)
                 edit = edits.get(scene_key, {})
-                focus_at = focus_frame(passage, edit.get("keyword", ""), timing.get("character_frames", []))
+                spoken_passage = latex_caption(passage)
+                focus_at = focus_frame(spoken_passage, edit.get("keyword", ""), timing.get("character_frames", []))
                 if focus_at is None and edit.get("keyword"):
                     # The silent draft uses the keyword's position in the original passage.
-                    characters = spoken_characters(passage)
-                    focus_at = focus_frame(passage, edit["keyword"],
+                    characters = spoken_characters(spoken_passage)
+                    focus_at = focus_frame(spoken_passage, edit["keyword"],
                                            [round(i * frames / max(1, len(characters))) for i in range(len(characters))])
                 report(f"장면 {index + 1}/{len(scenes)} 처리 중" + (f" · {query}" if query else ""))
                 fixed_source = overrides.get(scene_key)
@@ -1383,7 +1394,7 @@ def render(output, scenes, media, seconds, report, *,
                             characters = timing.get("character_frames")
                             if characters is None:
                                 characters = silent_step_positions(passage, frames)
-                            anchors = [focus_frame(passage, step, characters)
+                            anchors = [focus_frame(spoken_passage, step, characters)
                                        for step in spec["lines"]]
                             positions = step_frames(frames, len(spec["lines"]), anchors)
                             spec = {**spec, "step_times": [frame / FPS for frame in positions]}
@@ -1444,17 +1455,21 @@ def render(output, scenes, media, seconds, report, *,
                     write_subtitles(work / f"caption-{index:02d}.ass", passage, frames, timing.get("ranges"))
                 if headline:
                     write_headline(work / f"title-{index:02d}.ass", headline, frames, media=not bool(card))
-                if video_format == LONGFORM:
-                    for kind in ("card", "caption", "title"):
-                        overlay = work / f"{kind}-{index:02d}.ass"
-                        if overlay.is_file():
+                for kind in ("card", "caption", "title"):
+                    overlay = work / f"{kind}-{index:02d}.ass"
+                    if overlay.is_file():
+                        if font_source:
+                            overlay.write_text(overlay.read_text(encoding="utf-8").replace(
+                                "Style: Caption,Malgun Gothic,", f"Style: Caption,{TEXT_FAMILY},"), encoding="utf-8")
+                        if video_format == LONGFORM:
                             landscape_overlays(overlay, kind, wide_card=bool(card and len(card) == 3))
                 split = fixed_source and len(paths) > 1
                 still = not card and not split and source.suffix.lower() in STILL_SUFFIXES
                 video_filter = scene_filters(passage, frames, index, len(scenes),
                                              motion and not split and not math_clip, captions, still,
                                              bool(card and not math_clip), bool(headline), video_format,
-                                             soft_transition=bool(math_clip and motion and frames >= 36))
+                                             soft_transition=bool(math_clip and motion and frames >= 36),
+                                             private_fonts=bool(font_source))
                 if math_clip:
                     delay = 0 if positions or focus_at is None or not motion else max(0, (focus_at - 18) / FPS)
                     delay = min(delay, max(0, frames / FPS - 1.6))
@@ -1889,7 +1904,7 @@ class App:
         fields.pack(fill="x", pady=(0, 10))
         field_values = {}
         for row, (name, label) in enumerate((
-            ("heading", "카드 제목"), ("concept", "화면에 보여 줄 핵심·수식"),
+            ("heading", "카드 제목"), ("concept", "화면 핵심·LaTeX 수식"),
             ("keyword", "효과를 맞출 대본 단어"), ("seconds", "장면 길이(초)"),
         )):
             ttk.Label(fields, text=label).grid(row=row, column=0, sticky="w", pady=3, padx=(0, 10))
