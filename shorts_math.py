@@ -144,6 +144,24 @@ def geometry_mark_paths(points, marks):
                     [local(-0.55, 0.35), local(0.12, 0.85), local(-0.55, 1.35)])
             paths.append((kind, path))
     return paths
+
+
+def parallelogram_points(shear):
+    """Display coordinates of the verified (0,0), u, u+v, v construction."""
+    width, height = 2.65, 1.35
+    return [(-width / 2 - shear / 2, -height / 2),
+            (width / 2 - shear / 2, -height / 2),
+            (width / 2 + shear / 2, height / 2),
+            (-width / 2 + shear / 2, height / 2)]
+
+
+def parallelogram_marks(stage):
+    if stage == 2:
+        return [("angle", i, 1) for i in range(4)]
+    if stage == 3:
+        return []
+    kind = "parallel" if stage == 0 else "equal"
+    return [(kind, i, 1 + i % 2) for i in range(4)]
 LATEX_BLOCK = re.compile(
     r"(?<!\\)\$\$(?P<display>.*?)\$\$|(?<!\\)\$(?P<inline>[^$\n]+?)\$"
     r"|\\\[(?P<bracket>.*?)\\\]|\\\((?P<paren>.*?)\\\)", re.DOTALL)
