@@ -182,10 +182,14 @@ def monte_carlo_points(count, seed):
     return points
 
 
+def is_monte_carlo_pi(script):
+    return (bool(re.search(r"원주율|파이|π", script))
+            and bool(re.search(r"몬테\s*카를로|(?:무작위|랜덤)[^.!?\n]*점|점을[^.!?\n]*(?:무작위|랜덤)", script))
+            and bool(re.search(r"정사각형|원의?\s*넓이|원\s*안", script)))
+
+
 def monte_carlo_plan(script):
-    if not (re.search(r"원주율|파이|π", script)
-            and re.search(r"몬테\s*카를로|(?:무작위|랜덤).*점|점을.*(?:무작위|랜덤)", script)
-            and re.search(r"정사각형|원의?\s*넓이|원\s*안", script)):
+    if not is_monte_carlo_pi(script):
         return None
     requested = sorted({int(value.replace(",", "")) for value in
                         re.findall(r"(?<!\d)(\d{1,3}(?:,\d{3})+|\d{2,5})\s*(?=개|,\s+)", script)
@@ -193,12 +197,23 @@ def monte_carlo_plan(script):
     counts = (requested or [100, 1000, 10000])[:6]
     seed = 42
     points = monte_carlo_points(counts[-1], seed)
+    try:
+        import numpy as np
+    except ImportError:
+        numerical_check = False
+    else:
+        coordinates = np.asarray([(x, y) for x, y, _ in points]) * (1 << 26)
+        coordinates = coordinates.astype(np.int64)
+        numerical_check = np.array_equal((coordinates ** 2).sum(axis=1) <= (1 << 52),
+                                         np.asarray([inside for _, _, inside in points]))
+        if not numerical_check:
+            raise MathVerificationError("몬테카를로 표본의 위치와 원 내부 집계가 일치하지 않습니다.")
     passages = [
         "한 변의 길이가 2인 정사각형 안에 반지름이 1인 원을 그립니다. 정사각형의 넓이는 4이고 원의 넓이는 파이입니다.",
         "정사각형 안에서 점을 균일하게 뽑으면, 점이 원 안에 들어갈 확률은 두 넓이의 비인 파이 나누기 4입니다.",
     ]
     title = "점으로 구하는 원주율"
-    spec = {"kind": "monte-carlo-pi", "title": title, "seed": seed}
+    spec = {"kind": "monte-carlo-pi", "title": title, "seed": seed, "numpy_checked": numerical_check}
     specs = [{**spec, "stage": 0}, {**spec, "stage": 1}]
     previous = 0
     for i, count in enumerate(counts):
@@ -215,7 +230,23 @@ def monte_carlo_plan(script):
 
 
 def repair_script(script):
-    """Return verified text, audit notes, and an optional preverified dissection."""
+    """Return verified text, audit notes, and optional structured visual plans."""
+    blocks = [block.strip() for block in re.split(r"\n\s*\n", script) if block.strip()]
+    if len(blocks) > 1 and any(is_monte_carlo_pi(block) for block in blocks) and any(
+            re.search(r"(?<![A-Za-z])RSA(?![A-Za-z])|피타고라스|일차방정식|함수\s*그래프", block, re.IGNORECASE)
+            for block in blocks):
+        passages, specs, notes = [], [], []
+        for block in blocks:
+            corrected, changes, plan = repair_script(block)
+            notes.extend(changes)
+            if plan:
+                scene_passages, scene_specs = plan
+                passages.extend(scene_passages)
+                specs.extend(scene_specs)
+            elif corrected:
+                passages.append(corrected)
+                specs.append({"kind": "ordinary", "title": "수학 설명"})
+        return "\n".join(passages), notes, (passages, specs)
     simulation = monte_carlo_plan(script)
     if simulation:
         text, passages, specs = simulation
