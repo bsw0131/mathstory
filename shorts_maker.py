@@ -27,7 +27,7 @@ from shorts_timing import align_script, focus_frame, spoken_characters, transcri
 from shorts_math import LATEX_BLOCK, VISUAL_NAMES, geometry_mark_paths, geometry_marks, geometry_points_for, group_beats, join_proof_lines, latex_caption, math_visual, step_frames
 from shorts_fonts import FAMILY as TEXT_FAMILY, FONT_NAMES, find_font_directory
 from shorts_verify import MathVerificationError, math_sensitive, validate_text, validate_visual, verify_same_geometry, verify_same_graph
-from shorts_repair import repair_script
+from shorts_repair import monte_carlo_points, repair_script
 from shorts_engine_tools import geogebra_commands
 
 
@@ -745,7 +745,48 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
             if window else ""
         ))
 
-    if variant == "rearrangement":
+    if variant == "monte-carlo-pi":
+        stage = lines["stage"]
+        left, top, side = 252, 585, 540
+        center_x, center_y = left + side // 2, top + side // 2
+        dot_radius = 2
+        circle = [(center_x + side / 2 * math.cos(i * math.tau / 128),
+                   center_y + side / 2 * math.sin(i * math.tau / 128)) for i in range(128)]
+        draw(rectangle(left, top, left + side, top + side), "DAC0AB")
+        draw(rectangle(left + 3, top + 3, left + side - 3, top + side - 3), "2A2118")
+        draw(polygon(circle), "E1BE84")
+        draw(polygon([(center_x + (x - center_x) * 0.985, center_y + (y - center_y) * 0.985)
+                      for x, y in circle]), "3C2B19")
+        if stage < 2:
+            dashed((center_x, center_y), (left + side, center_y), 0)
+            text(center_y - 32, 46, "r = 1", x=center_x + 134)
+            dashed((left, top + side + 30), (left + side, top + side + 30), 0)
+            text(top + side + 72, 48, "2")
+            text(1280, 57, "정사각형 넓이 4     원의 넓이 π" if not stage else "원 안에 들어갈 확률 = π ÷ 4")
+        else:
+            total, previous = lines["count"], lines["previous"]
+            samples = monte_carlo_points(total, lines["seed"])
+            steps = min(10, max(1, frames // 15)) if motion else 1
+            settle = max(0, min(frames // 2, frames - FPS))
+            bursts = [(previous + (total - previous) * i // steps, settle * (i - 1) // steps)
+                      for i in range(1, steps + 1)]
+            inside = 0
+            shown = 0
+            for (count, start), (_, end) in zip(bursts, [*bursts[1:], (total, frames)]):
+                markers = {True: [], False: []}
+                for x, y, hit in samples[shown:count]:
+                    px = min(left + side - dot_radius, max(left + dot_radius, round(center_x + x * side / 2)))
+                    py = min(top + side - dot_radius, max(top + dot_radius, round(center_y - y * side / 2)))
+                    markers[hit].append(rectangle(px - dot_radius, py - dot_radius, px + dot_radius, py + dot_radius))
+                    inside += hit
+                shown = count
+                for hit, shapes in markers.items():
+                    for i in range(0, len(shapes), 200):
+                        draw(" ".join(shapes[i:i+200]), "83D6FF" if hit else "F5A083", start=start)
+                text(1206, 47, f"원 안 {inside:,}개  /  전체 {count:,}개", start=start, end=end)
+                text(1303, 69, f"π ≈ 4 × {inside:,}/{count:,} = {4 * inside / count:.4f}",
+                     color=WARM_ORANGE, start=start, end=end)
+    elif variant == "rearrangement":
         def point(pair):
             return (round(292 + pair[0] * 460), round(1110 - pair[1] * 460))
 
@@ -1499,6 +1540,8 @@ def render(output, scenes, media, seconds, report, *,
     script, repair_notes, proof = repair_script(script)
     if repair_notes:
         media, overrides, edits = [], {}, {}
+        if not proof:
+            scenes = [("", frames) for _, frames in scenes]
         if narration:
             repair_notes.append("수정 전 녹음은 영상에서 제외했습니다.")
             narration = None
@@ -1507,8 +1550,15 @@ def render(output, scenes, media, seconds, report, *,
         count = len(passages)
         if preview_index is not None:
             preview_index = min(count - 1, preview_index * count // max(1, len(scenes)))
-        scenes = [("", ((i + 1) * seconds * FPS // count) - (i * seconds * FPS // count))
-                  for i in range(count)]
+        weights = ([max(55, len(passage)) for passage in passages] if specs[0]["kind"] == "monte-carlo-pi"
+                   else [1] * count)
+        boundaries = [0]
+        weight_total = sum(weights)
+        elapsed = 0
+        for weight in weights:
+            elapsed += weight
+            boundaries.append(seconds * FPS * elapsed // weight_total)
+        scenes = [("", end - start) for start, end in zip(boundaries, boundaries[1:])]
     else:
         passages = scene_texts(script, len(scenes), video_format)
         specs = []
@@ -1550,7 +1600,7 @@ def render(output, scenes, media, seconds, report, *,
             temp_output.touch(exist_ok=False)
             concat = []
             shared_clips = {}
-            if proof:
+            if proof and specs[0]["kind"] == "rearrangement":
                 # All four proof stages share the same Manim scene and the same frame clock as captions.
                 continuous_spec = {**specs[0], "continuous": True,
                                    "title": "" if headline else specs[0]["title"],
@@ -1590,9 +1640,14 @@ def render(output, scenes, media, seconds, report, *,
                 use_verified_card = cards or repair_notes or edit.get("concept") or math_sensitive(passage)
                 card = scene_card(passage, script, edit) if use_verified_card and not media and not fixed_source else None
                 if proof:
-                    card = (specs[index]["title"], specs[index], "rearrangement")
+                    spec = specs[index]
+                    stage_title = (("정사각형과 원", "점이 원 안에 들어갈 확률", "무작위 표본으로 계산")[spec["stage"]]
+                                   if spec["kind"] == "monte-carlo-pi" else spec["title"])
+                    card = (stage_title, spec, spec["kind"])
                 elif force_text:
                     card = fallback_card(passage, query, script)
+                elif repair_notes and not passage:
+                    card = ("", [])
                 if math_sensitive(passage) and not card:
                     card = fallback_card(passage, query, script)
                 continuous_clip, clip_offset = shared_clips.get(index, (None, 0))
