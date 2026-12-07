@@ -24,7 +24,7 @@ from urllib.request import Request, urlopen
 import uuid
 
 from shorts_timing import align_script, focus_frame, spoken_characters, transcribe_narration
-from shorts_math import LATEX_BLOCK, VISUAL_NAMES, geometry_mark_paths, geometry_marks, geometry_points_for, group_beats, join_proof_lines, latex_caption, latex_plain, math_visual, step_frames
+from shorts_math import LATEX_BLOCK, VISUAL_NAMES, geometry_mark_paths, geometry_marks, geometry_points_for, group_beats, join_proof_lines, latex_caption, latex_plain, math_visual, parallelogram_marks, parallelogram_points, step_frames
 from shorts_fonts import FAMILY as TEXT_FAMILY, FONT_NAMES, find_font_directory
 from shorts_verify import MathVerificationError, math_sensitive, validate_text, validate_visual, verify_same_geometry, verify_same_graph
 from shorts_repair import monte_carlo_points, repair_script
@@ -645,13 +645,13 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
                        for portion in (lo, hi)]
             draw(pencil_outline(segment, 3), MUTED_LABEL, start=start)
 
-    def geometry_guides(points, marks, start):
+    def geometry_guides(points, marks, start, end=frames):
         colors = {"highlight": WARM_ORANGE, "equal": "F7D594", "parallel": "F7D594",
                   "altitude": "F7D594", "angle": "C6EBFF", "right": "C6EBFF"}
         for kind, path in geometry_mark_paths(points, marks):
             for a, b in zip(path, path[1:]):
                 if a != b:
-                    draw(pencil_outline([a, b], 4 if kind != "highlight" else 7), colors[kind], start=start)
+                    draw(pencil_outline([a, b], 4 if kind != "highlight" else 7), colors[kind], start=start, end=end)
 
     def text(y, size, value, *, x=522, color=PAPER_WHITE, start=0, end=frames, type_on=False, accent=None,
              fade_out=0, settle=False):
@@ -813,6 +813,43 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
                 text(1206, 47, f"원 안 {inside:,}개  /  전체 {count:,}개", start=start, end=end)
                 text(1303, 69, f"π ≈ 4 × {inside:,}/{count:,} = {4 * inside / count:.4f}",
                      color=WARM_ORANGE, start=start, end=end)
+    elif variant == "parallelogram":
+        stage = lines["stage"]
+        shear = 1.35 / math.sqrt(3)
+        samples = min(24, frames) if stage == 4 and motion else 1
+        for i in range(samples):
+            start, end = i * frames // samples, (i + 1) * frames // samples
+            offset = shear * math.cos(math.tau * i / max(1, samples - 1))
+            points = [(522 + x * 188, 835 - y * 188) for x, y in parallelogram_points(offset)]
+            draw(polygon(points), "523522", start=start, end=end)
+            for a, b in zip(points, points[1:] + points[:1]):
+                draw(pencil_outline([a, b], 5), "F9CB9A", start=start, end=end)
+            geometry_guides(points, parallelogram_marks(stage), start, end)
+            if stage in (3, 4):
+                a, b, c, d = points
+                midpoint = ((a[0] + c[0]) / 2, (a[1] + c[1]) / 2)
+                for pair, color in (((a, c), "7AC9FF"), ((b, d), "BEEDA9")):
+                    draw(pencil_outline(pair, 5), color, start=start, end=end)
+                    for endpoint in pair:
+                        dx, dy = endpoint[0] - midpoint[0], endpoint[1] - midpoint[1]
+                        length = math.hypot(dx, dy)
+                        normal = (-dy / length * 11, dx / length * 11)
+                        positions = (0.50,) if color == "7AC9FF" else (0.46, 0.54)
+                        for fraction in positions:
+                            x, y = midpoint[0] + dx * fraction, midpoint[1] + dy * fraction
+                            tick = [(x - normal[0], y - normal[1]), (x + normal[0], y + normal[1])]
+                            draw(pencil_outline(tick, 4), color, start=start, end=end)
+                x, y = midpoint
+                dot = [(x + 12 * math.cos(j * math.tau / 16), y + 12 * math.sin(j * math.tau / 16))
+                       for j in range(16)]
+                draw(polygon(dot), PAPER_WHITE, start=start, end=end)
+            if stage == 2:
+                for j, (x, y) in enumerate(points):
+                    text(round(y + (36 if j < 2 else -36)), 42, "60°" if j % 2 == 0 else "120°",
+                         x=round(x), start=start, end=end)
+        ending = ("두 쌍의 대변이 평행", "마주 보는 변의 길이가 같다", "60° + 120° = 180°",
+                  "두 대각선의 공통 중점", "모양이 달라져도 성질은 그대로")[stage]
+        text(1212, 57, ending, color=WARM_ORANGE)
     elif variant == "rearrangement":
         def point(pair):
             return (round(292 + pair[0] * 460), round(1110 - pair[1] * 460))
@@ -1601,7 +1638,8 @@ def render(output, scenes, media, seconds, report, *,
         count = len(passages)
         if preview_index is not None:
             preview_index = min(count - 1, preview_index * count // max(1, len(scenes)))
-        weights = ([max(55, len(passage)) for passage in passages] if any(row["kind"] == "monte-carlo-pi" for row in specs)
+        weights = ([max(55, len(passage)) for passage in passages]
+                   if any(row["kind"] in {"monte-carlo-pi", "parallelogram"} for row in specs)
                    else [1] * count)
         boundaries = [0]
         weight_total = sum(weights)
@@ -1685,8 +1723,11 @@ def render(output, scenes, media, seconds, report, *,
             temp_output.touch(exist_ok=False)
             concat = []
             shared_clips = {}
-            if proof and all(row["kind"] == "rearrangement" for row in specs) and len(specs) == 4:
-                # All four proof stages share the same Manim scene and the same frame clock as captions.
+            continuous_kind = specs[0]["kind"] if proof else None
+            if (continuous_kind in {"rearrangement", "parallelogram"}
+                    and len(specs) == len(specs[0].get("stages", range(4)))
+                    and all(row["kind"] == continuous_kind for row in specs)):
+                # The diagram and its captions share the same frame clock.
                 continuous_spec = {**specs[0], "continuous": True,
                                    "title": "" if headline else specs[0]["title"],
                                    "step_times": [row["offset"] / FPS for row in timeline]}
