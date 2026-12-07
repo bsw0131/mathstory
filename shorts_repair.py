@@ -27,11 +27,32 @@ def rearrangement(a, b):
     area = sum(p[0] * q[1] - q[0] * p[1] for p, q in zip(inner, (*inner[1:], inner[0]))) / 2
     if area != c2 or side * side != area + 4 * a * b / 2:
         raise ValueError("넓이 분할을 검증하지 못했습니다.")
-    sp = math_package()
-    x, y = sp.symbols("a b", real=True)
-    if sp.expand((x + y) ** 2 - 2 * x * y - x ** 2 - y ** 2) != 0:
-        raise ValueError("일반식의 전개를 검증하지 못했습니다.")
     return side, inner, c2
+
+
+def verified_area_equations():
+    """Check the actual display rows against the independently constructed area model."""
+    rows = [
+        ("넓이 관계", "(a+b)^2", "2*a*b+c^2"),
+        ("완전제곱식 전개", "(a+b)^2", "a^2+2*a*b+b^2"),
+        ("대입 · 양변에서 2ab 빼기", "a^2+2*a*b+b^2-2*a*b", "c^2"),
+        ("피타고라스 정리", "a^2+b^2", "c^2"),
+    ]
+    sp = math_package()
+    a, b, c = sp.symbols("a b c", real=True)
+    expected = (a + b) ** 2 - 4 * (a * b / 2) - c ** 2
+    equations = []
+    for index, (heading, left, right) in enumerate(rows):
+        lhs, _ = parse_exact(left)
+        rhs, _ = parse_exact(right)
+        # The identity holds for all a,b. The other rows express the area relation.
+        reference = 0 if index == 1 else expected
+        if sp.expand(lhs - rhs - reference) != 0:
+            raise MathVerificationError(f"{heading} 수식이 넓이 증명과 일치하지 않습니다.")
+        tex = f"{left}={right}".replace("2*a*b", "2ab")
+        display = re.sub(r"([+=-])", r" \1 ", tex).replace("-", "−").replace("^2", "²")
+        equations.append({"heading": heading, "tex": tex, "display": display})
+    return equations
 
 
 def pythagorean_repair(script):
@@ -54,12 +75,14 @@ def pythagorean_repair(script):
         "가운데 남은 사각형은 네 변이 모두 빗변과 같고 네 각이 직각이어서 정사각형입니다.",
         f"큰 정사각형의 넓이는 {large}, 네 삼각형의 넓이 합은 {total}입니다. "
         f"따라서 가운데 정사각형의 넓이는 {large}에서 {total}을 뺀 {c2}입니다.",
-        f"이 예에서 빗변은 {c}입니다. 일반적으로 큰 정사각형의 넓이에서 네 삼각형의 넓이를 빼면 "
-        "a의 제곱과 b의 제곱의 합이 남습니다. 이는 빗변 c의 제곱과 같습니다.",
+        "큰 정사각형의 넓이는 네 삼각형과 가운데 정사각형의 넓이를 더한 값입니다. "
+        "a 더하기 b의 제곱을 전개합니다. 이 식을 넓이 관계에 대입하고 양변에서 2ab를 빼면 "
+        f"a의 제곱 더하기 b의 제곱은 c의 제곱입니다. 이 예에서 빗변은 {c}입니다.",
     ]
     spec = {"kind": "rearrangement", "title": "피타고라스 정리의 넓이 증명",
             "a": str(a), "b": str(b), "side": str(side), "c": c, "area": str(c2),
-            "outer_area": str(large), "triangles_area": str(total),
+            "outer_area": str(large), "triangles_area": str(total), "triangle_area": str(half),
+            "equations": verified_area_equations(),
             "points": [[float(x / side), float(y / side)] for x, y in inner]}
     return "\n".join(passages), passages, [{**spec, "stage": i} for i in range(len(passages))]
 
