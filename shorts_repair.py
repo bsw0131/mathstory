@@ -4,7 +4,7 @@ from fractions import Fraction
 import math
 import re
 
-from shorts_math import math_visual
+from shorts_math import geometry_marks, math_visual
 from shorts_verify import (
     ARITHMETIC, EQUATION, SIGNS, MathVerificationError, equation_solution,
     math_package, parse_exact, validate_text,
@@ -83,6 +83,8 @@ def pythagorean_repair(script):
             "a": str(a), "b": str(b), "side": str(side), "c": c, "area": str(c2),
             "outer_area": str(large), "triangles_area": str(total), "triangle_area": str(half),
             "equations": verified_area_equations(),
+            "marks": geometry_marks(inner, passages[1]),
+            "triangle_marks": geometry_marks([inner[0], (side, 0), inner[1]], passages[0]),
             "points": [[float(x / side), float(y / side)] for x, y in inner]}
     return "\n".join(passages), passages, [{**spec, "stage": i} for i in range(len(passages))]
 
