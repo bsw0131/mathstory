@@ -604,6 +604,16 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
     def draw(shape, color, *, start=0, end=frames, tags=""):
         emit(1, start, end, fr"{{\an7\pos(0,0)\p1\bord0\shad0\c&H{color}&{tags}}}" + shape)
 
+    def dashed(a, b, start):
+        distance = math.dist(a, b)
+        if not distance:
+            return
+        for traveled in range(0, math.ceil(distance), 17):
+            lo, hi = traveled / distance, min(1, (traveled + 9) / distance)
+            segment = [(a[0] + (b[0] - a[0]) * portion, a[1] + (b[1] - a[1]) * portion)
+                       for portion in (lo, hi)]
+            draw(pencil_outline(segment, 3), MUTED_LABEL, start=start)
+
     def text(y, size, value, *, x=522, color=PAPER_WHITE, start=0, end=frames, type_on=False, accent=None,
              fade_out=0, settle=False):
         full = ass_text(value)
@@ -740,6 +750,12 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
             if stage:
                 draw(polygon(inner), WARM_ORANGE, start=window)
                 text(880, 75, f'{lines["area"]}' if stage == 2 else "c²", color="20170D", start=window)
+                dashed((292, 1132), (752, 1132), window)
+            else:
+                dashed((inner[0][0], 1143), (752, 1143), window)
+                dashed((781, corners[0][1]), (781, inner[1][1]), window)
+                text(1170, 44, lines["b"], x=(inner[0][0] + 752) // 2, start=window)
+                text((corners[0][1] + inner[1][1]) // 2, 44, lines["a"], x=812, start=window)
             formula = (f'a = {lines["a"]}     b = {lines["b"]}' if stage == 0 else
                        f'a + b = {lines["side"]}' if stage == 1 else
                        f'{lines["outer_area"]} − {lines["triangles_area"]} = {lines["area"]}')
@@ -766,26 +782,33 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
         if shape == "circle":
             outline = [(522 + 160 * math.cos(a * math.tau / 64),
                         810 + 160 * math.sin(a * math.tau / 64)) for a in range(65)]
-            draw(rectangle(522, 808, 682, 812), MUTED_LABEL, start=reveal_mark)
+            dashed((522, 810), (682, 810), reveal_mark)
             text(780, 39, measures.get("반지름", "r"), x=609, start=reveal_mark)
         elif shape == "rectangle":
             outline = [(522 + x * 170, 795 - y * 170) for x, y in geometry_points_for(lines[1])]
+            bottom = sorted(outline, key=lambda p: -p[1])[:2]
+            left = sorted(outline, key=lambda p: p[0])[:2]
+            dashed(*[(x, y + 22) for x, y in bottom], reveal_mark)
+            dashed(*[(x - 22, y) for x, y in left], reveal_mark)
             outline.append(outline[0])
             text(959, 37, measures.get("가로", "w"), start=reveal_mark)
             text(800, 37, measures.get("세로", "h"), x=270, start=reveal_mark)
         else:
             # A uniform transformation preserves angles and relative lengths.
-            base, _, vertex = outline = [(522 + x * 175, 795 - y * 175) for x, y in geometry_points_for(lines[1])]
+            base, end, vertex = outline = [(522 + x * 175, 795 - y * 175) for x, y in geometry_points_for(lines[1])]
+            dashed((base[0], base[1] + 22), (end[0], end[1] + 22), reveal_mark)
             outline.append(base)
             text(964, 38, measures.get("밑변", "a" if shape == "right" else "b"), start=reveal_mark)
             if shape == "right":
                 x, y = base
                 draw(rectangle(x, y - 33, x + 33, y - 29), MUTED_LABEL, start=reveal_mark)
                 draw(rectangle(x + 29, y - 33, x + 33, y), MUTED_LABEL, start=reveal_mark)
+                dashed((base[0] - 22, base[1]), (vertex[0] - 22, vertex[1]), reveal_mark)
+                dashed((end[0] + 15, end[1] - 15), (vertex[0] + 15, vertex[1] - 15), reveal_mark)
                 text(807, 38, measures.get("높이", "b"), x=274, start=reveal_mark)
                 text(782, 38, measures.get("빗변", "c"), x=555, start=reveal_mark)
             else:
-                draw(rectangle(vertex[0], vertex[1], vertex[0] + 3, base[1]), MUTED_LABEL, start=reveal_mark)
+                dashed(vertex, (vertex[0], base[1]), reveal_mark)
                 text(807, 38, measures.get("높이", "h"), x=vertex[0] + 25, start=reveal_mark)
         trace(outline, after_title, 18)
         if lines[0]:
@@ -1319,8 +1342,8 @@ def render_math_clip(spec, folder, video_format, frames, motion, preference, rep
     else:
         engines = ("manim",)
     worker = Path(__file__).with_name("shorts_math_render.py")
-    sequential = bool(spec.get("step_times"))
-    if sequential and frames > 75 * FPS:
+    sequential = bool(spec.get("step_times") or spec.get("continuous"))
+    if sequential and not spec.get("continuous") and frames > 75 * FPS:
         return None
     for engine in engines:
         if importlib.util.find_spec(engine) is None or (engine == "plotly" and importlib.util.find_spec("kaleido") is None):
@@ -1415,6 +1438,29 @@ def verify_project(script, scenes, passages, edits, media, overrides, title, car
     report(f"수학 검증 통과 · 수식·관계 {checked}건{extra}")
 
 
+def shared_visual_runs(scenes, passages, edits, overrides, cards):
+    """Find consecutive uses of the same verified visual without guessing from keywords."""
+    from itertools import groupby
+
+    def visual(index):
+        passage = passages[index]
+        key = (index, scenes[index][0], passage)
+        edit = edits.get(key, {})
+        if overrides.get(key) or not (cards or edit.get("concept") or math_sensitive(passage)):
+            return None
+        spec = scene_math(passage, edit)
+        if not spec or spec["kind"] not in {"geometry", "curve", "formula"}:
+            return None
+        if spec["kind"] == "formula" and len(spec["lines"]) != 1:
+            return None
+        return {**spec, "title": edit.get("heading") or spec["title"]}
+
+    for spec, group in groupby(range(len(scenes)), key=visual):
+        indices = list(group)
+        if spec and len(indices) > 1:
+            yield spec, indices
+
+
 def render(output, scenes, media, seconds, report, *,
            script="", motion=False, captions=False, cards=False, overrides=None, pixabay_key="",
            title=None, edits=None, narration=None, include_voice=True, preview_index=None,
@@ -1481,6 +1527,28 @@ def render(output, scenes, media, seconds, report, *,
                     shutil.copyfile(font_source / filename, work / "fonts" / filename)
             temp_output.touch(exist_ok=False)
             concat = []
+            shared_clips = {}
+            if proof:
+                # All four proof stages share the same Manim scene and the same frame clock as captions.
+                continuous_spec = {**specs[0], "continuous": True,
+                                   "title": "" if headline else specs[0]["title"],
+                                   "step_times": [row["offset"] / FPS for row in timeline]}
+                clip = render_math_clip(continuous_spec, cache_dir or work, video_format,
+                                        sum(row["frames"] for row in timeline), motion, math_engine, report)
+                if clip:
+                    shared_clips.update({i: (clip, row["offset"]) for i, row in enumerate(timeline)})
+            elif not (media or force_text) and math_engine != "기본 벡터":
+                for spec, indices in shared_visual_runs(scenes, passages, edits, overrides, cards):
+                    if preview_index is not None and preview_index not in indices:
+                        continue
+                    length = sum(timeline[i]["frames"] for i in indices)
+                    if length > 75 * FPS:
+                        continue
+                    clip = render_math_clip({**spec, "continuous": True}, cache_dir or work, video_format,
+                                            length, motion, "Manim 우선", report)
+                    if clip and clip.suffix == ".mp4":
+                        start = timeline[indices[0]]["offset"]
+                        shared_clips.update({i: (clip, timeline[i]["offset"] - start) for i in indices})
             for index, ((query, _), passage) in enumerate(zip(scenes, passages)):
                 if preview_index is not None and index != preview_index:
                     continue
@@ -1505,9 +1573,12 @@ def render(output, scenes, media, seconds, report, *,
                     card = fallback_card(passage, query, script)
                 if math_sensitive(passage) and not card:
                     card = fallback_card(passage, query, script)
-                math_clip = None
+                continuous_clip, clip_offset = shared_clips.get(index, (None, 0))
+                math_clip = continuous_clip
+                if continuous_clip and not card:
+                    card = native_math_card(scene_math(passage, edit))
                 positions = None
-                if card and not (force_text or proof):
+                if card and not (force_text or proof or continuous_clip):
                     spec = scene_math(passage, edit)
                     if spec:
                         if spec["kind"] in {"formula", "proof"} and len(spec["lines"]) > 1:
@@ -1590,9 +1661,9 @@ def render(output, scenes, media, seconds, report, *,
                 video_filter = scene_filters(passage, frames, index, len(scenes),
                                              motion and not split and not math_clip, captions, still,
                                              bool(card and not math_clip), bool(headline), video_format,
-                                             soft_transition=bool(math_clip and motion and frames >= 36),
+                                             soft_transition=bool(math_clip and not continuous_clip and motion and frames >= 36),
                                              private_fonts=bool(font_source))
-                if math_clip:
+                if math_clip and not continuous_clip:
                     delay = 0 if positions or focus_at is None or not motion else max(0, (focus_at - 18) / FPS)
                     delay = min(delay, max(0, frames / FPS - 1.6))
                     video_filter = (f"tpad=start_mode=clone:start_duration={delay:.3f}:stop_mode=clone:"
@@ -1602,7 +1673,11 @@ def render(output, scenes, media, seconds, report, *,
                 else:
                     canvas = "1920x1080" if video_format == LONGFORM else "1080x1920"
                     if math_clip:
-                        inputs = (["-ignore_loop", "1"] if math_clip.suffix == ".gif" else []) + ["-i", str(math_clip)]
+                        inputs = (["-ignore_loop", "1"] if math_clip.suffix == ".gif" else [])
+                        if continuous_clip:
+                            inputs.extend(["-ss", f"{clip_offset / FPS:.6f}"])
+                            video_filter = f"tpad=stop_mode=clone:stop_duration={2 / FPS:.6f}," + video_filter
+                        inputs.extend(["-i", str(math_clip)])
                     elif card:
                         inputs = ["-f", "lavfi", "-i", f"color=c=0x0C0E12:s={canvas}:r=30"]
                     else:
