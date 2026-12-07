@@ -1425,6 +1425,10 @@ def repeated_image(signature, previous):
     )
 
 
+class VideoEncodingError(RuntimeError):
+    pass
+
+
 def ffmpeg(executable, args, cwd, *, output=None):
     command = [executable, "-hide_banner", "-loglevel", "error", "-nostdin", "-y", *args]
     options = {"cwd": cwd, "stderr": subprocess.PIPE, "encoding": "utf-8",
@@ -1439,7 +1443,37 @@ def ffmpeg(executable, args, cwd, *, output=None):
                 "pipe:1",
             ], stdout=stream, **options)
     if result.returncode:
-        raise RuntimeError(f"영상 처리 오류\n{result.stderr[-1500:]}")
+        raise VideoEncodingError(f"영상 처리 오류\n{result.stderr[-1500:]}")
+
+
+class VideoQualityError(RuntimeError):
+    pass
+
+
+def check_export(executable, path, video_format, expected_frames, expected_audio, *, check_blank=False):
+    """Decode the finished output before replacing the user's file."""
+    try:
+        filters = ["-vf", "blackdetect=d=1:pic_th=0.998:pix_th=0.025"] if check_blank else []
+        result = subprocess.run(
+            [executable, "-hide_banner", "-nostdin", "-nostats", "-xerror", "-i", str(path),
+             "-map", "0:v:0", "-map", "0:a:0?", *filters, "-fps_mode", "passthrough",
+             "-progress", "pipe:1", "-f", "null", "-"],
+            capture_output=True, encoding="utf-8", errors="replace",
+            timeout=max(60, expected_frames / FPS * 3),
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise VideoQualityError(f"완성 영상 검사 실패: {error}") from error
+    input_streams = result.stderr.partition("Stream mapping:")[0]
+    expected_size = "1920x1080" if video_format == LONGFORM else "1080x1920"
+    video = next((line for line in input_streams.splitlines() if "Video:" in line), "")
+    counts = re.findall(r"(?m)^frame=\s*(\d+)", result.stdout)
+    if (result.returncode or "progress=end" not in result.stdout or not counts
+            or int(counts[-1]) != expected_frames or not re.search(rf"\b{expected_size}\b", video)
+            or ("Audio:" in input_streams) != expected_audio):
+        raise VideoQualityError("완성 영상의 해상도, 프레임 수 또는 오디오가 제작 계획과 다릅니다.")
+    if check_blank and "black_start:" in result.stderr:
+        raise VideoQualityError("수학 영상에서 1초 이상 지속되는 검은 화면을 발견했습니다.")
 
 
 def media_input(source):
@@ -1545,7 +1579,7 @@ def scene_timeline(scenes, passages, edits, narration, video_format=SHORTS):
     return result
 
 
-def verify_project(script, scenes, passages, edits, media, overrides, title, cards, report):
+def verify_project(script, scenes, passages, edits, media, overrides, title, cards, report, *, rejected=None):
     report("렌더링 전 수학 검증 중")
     try:
         checked = validate_text(script)
@@ -1578,9 +1612,21 @@ def verify_project(script, scenes, passages, edits, media, overrides, title, car
                 if concept and original and generated and original["kind"] == generated["kind"] == "geometry":
                     verify_same_geometry(original, generated)
         except MathVerificationError as error:
-            raise MathVerificationError(f"장면 {index + 1}의 수학 검증을 통과하지 못했습니다.\n\n{error}") from None
+            if rejected is None:
+                raise MathVerificationError(f"장면 {index + 1}의 수학 검증을 통과하지 못했습니다.\n\n{error}") from None
+            rejected[index] = str(error)
     extra = " · 교차 검산 " + ", ".join(sorted(numeric_engines)) if numeric_engines else ""
-    report(f"수학 검증 통과 · 수식·관계 {checked}건{extra}")
+    report(f"수학 검증 · 확인 {checked}건{extra}")
+
+
+def validate_rendered_visual(spec):
+    if spec["kind"] == "formula" and spec.get("topic") != "rsa":
+        lines = spec.get("latex_lines")
+        expression = "\n".join(f"${line}$" for line in lines) if lines else "\n".join(spec["lines"])
+        if validate_text(expression) == 0:
+            raise MathVerificationError("화면에 표시할 수식을 확인할 수 없습니다.")
+    else:
+        validate_visual(spec)
 
 
 def shared_visual_runs(scenes, passages, edits, overrides, cards):
@@ -1606,10 +1652,73 @@ def shared_visual_runs(scenes, passages, edits, overrides, cards):
             yield spec, indices
 
 
-def render(output, scenes, media, seconds, report, *,
+def automatic_direction(passages, scenes, edits):
+    """Let a local model choose presentation settings, never the math or executable code."""
+    entries = []
+    allowed = {}
+    for i, ((query, _), passage) in enumerate(zip(scenes, passages)):
+        if len(entries) == 12:
+            break
+        edit = edits.get((i, query, passage), {})
+        if edit.get("concept"):
+            continue
+        visual = scene_math(passage, edit)
+        if visual and visual["kind"] in {"curve", "geometry", "formula"}:
+            allowed[i] = visual["kind"]
+            entries.append({"scene": i, "visual": visual["kind"], "narration": passage[:400]})
+    if not entries:
+        return {}
+    prompt = (
+        "Choose presentation only for these verified scenes. Return JSON object with a scenes list. "
+        "Each item: scene (existing integer), engine (manim or matplotlib), "
+        "motion (animate or hold), focus (exact short substring of narration, or empty). "
+        "Prefer Manim for geometry and step-by-step equations, Matplotlib for graphs. "
+        "Never include equations, claims, code, other keys, or new scenes. Data follows.\n"
+        + json.dumps(entries, ensure_ascii=False)
+    )
+    payload = json.dumps({"model": OLLAMA_MODEL, "prompt": prompt, "stream": False, "think": False,
+                          "format": "json", "options": {"temperature": 0, "num_predict": 650}}).encode("utf-8")
+    request = Request("http://127.0.0.1:11434/api/generate", data=payload,
+                      headers={"Content-Type": "application/json"})
+    try:
+        response = json.loads(get_json(request, timeout=25)["response"])["scenes"]
+    except (OSError, ValueError, TypeError, KeyError):
+        return {}
+    if not isinstance(response, list):
+        return {}
+    selected = {}
+    for row in response[:len(entries)]:
+        if not isinstance(row, dict) or type(row.get("scene")) is not int or row["scene"] not in allowed:
+            continue
+        i = row["scene"]
+        engine = row.get("engine")
+        if engine not in ("manim", "matplotlib") or (engine == "matplotlib" and allowed[i] == "geometry"):
+            continue
+        keyword = row.get("focus", "")
+        selected[i] = {
+            "engine": "Manim 우선" if engine == "manim" else "Matplotlib 우선",
+            "motion": row.get("motion") != "hold",
+            "focus": keyword if isinstance(keyword, str) and 0 < len(keyword) <= 32 and keyword in passages[i] else "",
+        }
+    return selected
+
+
+def render(output, scenes, media, seconds, report, **settings):
+    try:
+        return render_attempt(output, scenes, media, seconds, report, **settings)
+    except (VideoQualityError, VideoEncodingError) as error:
+        if settings.get("math_engine") == "기본 벡터":
+            raise
+        report(f"{error} 기본 벡터로 다시 제작하고 검사합니다.")
+        return render_attempt(output, scenes, media, seconds, report,
+                              **{**settings, "math_engine": "기본 벡터", "quality_recovery": str(error)})
+
+
+def render_attempt(output, scenes, media, seconds, report, *,
            script="", motion=False, captions=False, cards=False, overrides=None, pixabay_key="",
            title=None, edits=None, narration=None, include_voice=True, preview_index=None,
-           asset_cache=None, cache_dir=None, video_format=SHORTS, math_engine=MATH_ENGINES[0]):
+           asset_cache=None, cache_dir=None, video_format=SHORTS, math_engine=MATH_ENGINES[0],
+           quality_recovery=""):
     def duplicate_heading(value):
         normalize = lambda text: re.sub(r"[^\w]+", "", text).casefold()
         return bool(value and headline and normalize(value) == normalize(headline))
@@ -1618,6 +1727,7 @@ def render(output, scenes, media, seconds, report, *,
     temp_output = output.with_name(f".shorts-{uuid.uuid4().hex}.mp4")
     sources = []
     constructions = []
+    rendered_visuals = []
     used = set()
     image_signatures = []
     if media:
@@ -1626,6 +1736,8 @@ def render(output, scenes, media, seconds, report, *,
                    - (index * seconds * FPS // count)) for index in range(count)]
     original_script = script
     script, repair_notes, proof = repair_script(script)
+    if original_script.strip() and not script.strip() and repair_notes:
+        raise MathVerificationError("영상에 사용할 수 있는 검증된 대본 내용이 없습니다. 원래 대본을 확인해 주세요.")
     if repair_notes:
         media, overrides, edits = [], {}, {}
         if not proof:
@@ -1657,8 +1769,9 @@ def render(output, scenes, media, seconds, report, *,
         headline = specs[0]["title"]
     overrides = overrides or {}
     edits = edits or {}
-    force_text = False
+    overrides, edits = dict(overrides), dict(edits)
     text_only_indices = set()
+    rejected = {}
     if proof:
         for i, (passage, spec) in enumerate(zip(passages, specs)):
             if spec["kind"] == "ordinary":
@@ -1672,27 +1785,37 @@ def render(output, scenes, media, seconds, report, *,
             validate_text(custom_headline, context=script)
         except MathVerificationError as error:
             raise MathVerificationError(f"제목란의 수학 내용을 확인해 주세요.\n\n{error}") from None
-    try:
-        if proof:
-            if not custom_headline:
-                validate_text(headline)
-        else:
-            verify_project(script, scenes, passages, edits, media, overrides,
-                           "" if custom_headline else headline, cards, report)
-    except MathVerificationError as error:
-        if not custom_headline and headline:
-            headline = specs[0]["title"] if proof else "수학 설명"
-        repair_notes.append(f"확인이 어려운 제목 또는 장면 요소를 기본 설명으로 교체했습니다.\n{error}")
-        edits, overrides, media = {}, {}, []
-        force_text = not proof
+    if not custom_headline and headline and math_sensitive(headline):
+        try:
+            validate_text(headline, context=script)
+        except MathVerificationError as error:
+            headline = "수학 설명"
+            repair_notes.append(f"상단 제목을 기본 제목으로 교체했습니다. {error}")
+    if not proof:
+        verify_project(script, scenes, passages, edits, media, overrides, "", cards, report, rejected=rejected)
+    for i, error in rejected.items():
+        key = (i, scenes[i][0], passages[i])
+        edits.pop(key, None)
+        overrides.pop(key, None)
+        repair_notes.append(f"장면 {i + 1} · 검증을 통과한 원래 대본으로 장면을 다시 구성했습니다. {error}")
+        try:
+            validate_visual(scene_math(passages[i], {}))
+        except MathVerificationError:
+            text_only_indices.add(i)
     if repair_notes:
         report("검증된 내용으로 자동 보정해 제작 중")
     timeline = scene_timeline(scenes, passages, edits, narration, video_format)
     if preview_index is not None and not 0 <= preview_index < len(scenes):
         raise ValueError("미리 볼 장면을 선택해 주세요.")
     executable = find_ffmpeg()
+    direction = (automatic_direction(passages, scenes, edits)
+                 if math_engine == MATH_ENGINES[0] and not (proof or media) else {})
+    if direction:
+        report("검증된 장면에 로컬 AI 연출을 적용합니다.")
     manual_sources = {}
     for index, ((query, _), passage) in enumerate(zip(scenes, passages)):
+        if index in rejected:
+            continue
         paths = overrides.get((index, query, passage)) or ([media[index]] if media else ())
         if not paths:
             continue
@@ -1735,39 +1858,48 @@ def render(output, scenes, media, seconds, report, *,
                                         sum(row["frames"] for row in timeline), motion, math_engine, report)
                 if clip:
                     shared_clips.update({i: (clip, row["offset"]) for i, row in enumerate(timeline)})
-            elif not (proof or media or force_text) and math_engine != "기본 벡터":
+            elif not (proof or media or text_only_indices) and math_engine != "기본 벡터":
                 for spec, indices in shared_visual_runs(scenes, passages, edits, overrides, cards):
                     if preview_index is not None and preview_index not in indices:
                         continue
                     length = sum(timeline[i]["frames"] for i in indices)
                     if length > 75 * FPS:
                         continue
+                    try:
+                        validate_rendered_visual(spec)
+                    except MathVerificationError:
+                        continue
                     clip = render_math_clip({**spec, "continuous": True,
                                              "title": "" if duplicate_heading(spec["title"]) else spec["title"]},
                                             cache_dir or work, video_format,
                                             length, motion, "Manim 우선", report)
                     if clip and clip.suffix == ".mp4":
+                        rendered_visuals.append(spec)
                         start = timeline[indices[0]]["offset"]
                         shared_clips.update({i: (clip, timeline[i]["offset"] - start) for i in indices})
             for index, ((query, _), passage) in enumerate(zip(scenes, passages)):
                 if preview_index is not None and index != preview_index:
                     continue
                 timing = timeline[index]
+                presentation = direction.get(index, {})
+                scene_motion = motion and presentation.get("motion", True)
                 frames = timing["frames"]
                 scene_key = (index, query, passage)
                 edit = edits.get(scene_key, {})
                 spoken_passage = latex_caption(passage)
-                focus_at = focus_frame(spoken_passage, edit.get("keyword", ""), timing.get("character_frames", []))
-                if focus_at is None and edit.get("keyword"):
+                keyword = edit.get("keyword") or presentation.get("focus", "")
+                focus_at = focus_frame(spoken_passage, keyword, timing.get("character_frames", []))
+                if focus_at is None and keyword:
                     # The silent draft uses the keyword's position in the original passage.
                     characters = spoken_characters(spoken_passage)
-                    focus_at = focus_frame(spoken_passage, edit["keyword"],
+                    focus_at = focus_frame(spoken_passage, keyword,
                                            [round(i * frames / max(1, len(characters))) for i in range(len(characters))])
                 report(f"장면 {index + 1}/{len(scenes)} 처리 중" + (f" · {query}" if query else ""))
                 paths = manual_sources.get(index)
                 fixed_source = bool(paths)
                 use_verified_card = cards or repair_notes or edit.get("concept") or math_sensitive(passage)
-                card = scene_card(passage, script, edit) if use_verified_card and not media and not fixed_source else None
+                card = (scene_card(passage, script, edit)
+                        if use_verified_card and (not media or index in rejected) and not fixed_source else None)
                 structured = bool(proof and specs[index]["kind"] != "ordinary")
                 if structured:
                     spec = specs[index]
@@ -1777,7 +1909,7 @@ def render(output, scenes, media, seconds, report, *,
                     if spec["kind"] == "monte-carlo-pi":
                         numerical = " · NumPy 교차 검산" if spec["numpy_checked"] else ""
                         report(f"장면 {index + 1} · 몬테카를로 벡터 렌더링{numerical}")
-                elif force_text or index in text_only_indices:
+                elif index in text_only_indices:
                     card = fallback_card(passage, query, script)
                 elif repair_notes and not passage:
                     card = ("", [])
@@ -1797,11 +1929,19 @@ def render(output, scenes, media, seconds, report, *,
                 step_headings = ()
                 step_accents = ()
                 displayed_equation = ""
-                if card and not (force_text or index in text_only_indices or structured or continuous_clip):
+                if card and not (index in text_only_indices or structured or continuous_clip):
                     spec = scene_math(passage, edit)
                     if spec is None and not (media or fixed_source or edit.get("concept") or edit.get("heading")):
                         spec = rsa_visual(passage, script)
                     if spec:
+                        try:
+                            validate_rendered_visual(spec)
+                        except MathVerificationError as error:
+                            repair_notes.append(f"장면 {index + 1} · 검증되지 않은 화면 표현 생략: {error}")
+                            card = fallback_card(passage, "", script)
+                            spec = None
+                    if spec:
+                        rendered_visuals.append(spec)
                         if spec["kind"] == "geometry":
                             card = native_math_card(spec)
                         if spec["kind"] in {"formula", "proof"} and len(spec["lines"]) > 1:
@@ -1825,7 +1965,7 @@ def render(output, scenes, media, seconds, report, *,
                         if duplicate_heading(spec["title"]):
                             spec = {**spec, "title": ""}
                         math_clip = render_math_clip(spec, cache_dir or work, video_format, frames,
-                                                     motion, math_engine, report)
+                                                     scene_motion, presentation.get("engine", math_engine), report)
                 if fixed_source:
                     source = paths[0]
                     sources.extend(f"장면 {index + 1} | {path.name} | 사용자가 CC0 또는 전 세계 퍼블릭 도메인 확인"
@@ -1880,7 +2020,7 @@ def render(output, scenes, media, seconds, report, *,
                     if duplicate_heading(card_heading):
                         card = ("", *card[1:])
                         card_heading = ""
-                    write_card(work / f"card-{index:02d}.ass", card, frames, motion,
+                    write_card(work / f"card-{index:02d}.ass", card, frames, scene_motion,
                                heading=card_heading, focus_at=focus_at, step_positions=positions,
                                step_headings=step_headings, step_accents=step_accents)
                 segment = f"scene-{index:02d}.mp4"
@@ -1947,6 +2087,16 @@ def render(output, scenes, media, seconds, report, *,
             else:
                 join_args.extend(["-c", "copy"])
             ffmpeg(executable, join_args, work, output=temp_output)
+            report("화면에 사용한 수학 장면 재검증 중")
+            for visual in rendered_visuals:
+                validate_rendered_visual(visual)
+            if proof and repair_script(original_script)[2] != proof:
+                raise MathVerificationError("자동 구성한 수학 장면의 재검증 결과가 일치하지 않습니다.")
+            report("완성 영상 검증 중 · 해상도, 프레임, 오디오")
+            expected_frames = (sum(row["frames"] for row in timeline) if preview_index is None
+                               else timeline[preview_index]["frames"])
+            check_export(executable, temp_output, video_format, expected_frames, bool(narration and include_voice),
+                         check_blank=bool((proof or rendered_visuals) and not sources))
             os.replace(temp_output, output)
             credit = output.with_suffix(".sources.txt")
             credit.write_text("미디어 출처\n\n" + ("\n".join(sources) if sources else "외부 미디어 사용 없음")
@@ -1958,8 +2108,9 @@ def render(output, scenes, media, seconds, report, *,
             else:
                 geogebra.unlink(missing_ok=True)
             audit = output.with_suffix(".math-edits.txt")
-            if repair_notes:
-                audit.write_text("\n\n".join(["수학 자동 보정", *repair_notes,
+            quality_notes = [f"영상 재제작 · 기본 벡터로 교체 후 재검사 통과\n{quality_recovery}"] if quality_recovery else []
+            if repair_notes or quality_notes:
+                audit.write_text("\n\n".join(["자동 보정과 검증", *repair_notes, *quality_notes,
                                                "원본 대본\n" + original_script,
                                                "제작 대본\n" + script]) + "\n", encoding="utf-8")
             else:
