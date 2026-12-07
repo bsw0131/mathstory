@@ -18,5 +18,8 @@ if errorlevel 1 (
         exit /b 1
     )
 )
+set "SHORTS_FONT_MISSING="
+for %%F in (Pretendard-Regular.otf Pretendard-Bold.otf OFL.txt) do if not exist "%SHORTS_RUNTIME%\shorts-fonts\%%F" set "SHORTS_FONT_MISSING=1"
+if defined SHORTS_FONT_MISSING python "%~dp0shorts_fonts.py" "%SHORTS_RUNTIME%"
 python "%~dp0shorts_maker.py"
 if errorlevel 1 pause
