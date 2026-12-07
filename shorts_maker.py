@@ -27,13 +27,14 @@ from shorts_timing import align_script, focus_frame, spoken_characters, transcri
 from shorts_math import LATEX_BLOCK, VISUAL_NAMES, geometry_points_for, group_beats, join_proof_lines, latex_caption, math_visual, step_frames
 from shorts_fonts import FAMILY as TEXT_FAMILY, FONT_NAMES, find_font_directory
 from shorts_verify import MathVerificationError, math_sensitive, validate_text, validate_visual, verify_same_geometry, verify_same_graph
+from shorts_engine_tools import geogebra_commands
 
 
 FPS = 30
 SHORTS = "숏츠"
 LONGFORM = "롱폼"
 FORMAT_LIMITS = {SHORTS: 59, LONGFORM: 3600}
-MATH_ENGINES = ("자동 선택", "Manim 우선", "기본 벡터")
+MATH_ENGINES = ("자동 선택", "Manim 우선", "Plotly 우선", "Matplotlib 우선", "기본 벡터")
 MAX_CLIP_BYTES = 180 * 1024 * 1024
 MEDIA_PATTERNS = "*.mp4 *.mov *.mkv *.webm *.jpg *.jpeg *.png *.webp"
 STILL_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp"}
@@ -1280,7 +1281,12 @@ def render_math_clip(spec, folder, video_format, frames, motion, preference, rep
     if preference == "기본 벡터":
         return None
     if spec["kind"] == "curve":
-        engines = ("manim", "matplotlib") if preference == "Manim 우선" else ("matplotlib", "manim")
+        if preference == "Manim 우선":
+            engines = ("manim", "matplotlib", "plotly")
+        elif preference == "Plotly 우선" or (preference == "자동 선택" and len(spec["segments"]) > 1):
+            engines = ("plotly", "matplotlib", "manim")
+        else:
+            engines = ("matplotlib", "manim", "plotly")
     elif spec["kind"] == "formula":
         engines = ("manim", "matplotlib")
     else:
@@ -1290,8 +1296,9 @@ def render_math_clip(spec, folder, video_format, frames, motion, preference, rep
     if sequential and frames > 75 * FPS:
         return None
     for engine in engines:
-        if importlib.util.find_spec(engine) is None:
+        if importlib.util.find_spec(engine) is None or (engine == "plotly" and importlib.util.find_spec("kaleido") is None):
             continue
+        name = {"manim": "Manim", "matplotlib": "Matplotlib", "plotly": "Plotly"}[engine]
         duration = frames / FPS if sequential else min(2.65 if motion else 0.25, frames / FPS)
         payload = {"engine": engine, "spec": spec, "horizontal": video_format == LONGFORM,
                    "duration": duration, "animate": motion}
@@ -1299,11 +1306,14 @@ def render_math_clip(spec, folder, video_format, frames, motion, preference, rep
         digest = hashlib.sha256(worker.read_bytes() + encoded.encode("utf-8")).hexdigest()[:24]
         destination = folder / (digest + (".mp4" if engine == "manim" else ".gif"))
         if destination.is_file() and destination.stat().st_size:
+            report(f"{name} 수학 장면 재사용")
             return destination
         request = folder / f"{digest}.json"
         request.write_text(encoded, encoding="utf-8")
-        report(f"{'Manim' if engine == 'manim' else 'Matplotlib'} 수학 애니메이션 생성 중")
+        report(f"{name} 수학 애니메이션 생성 중")
         env = {**os.environ, "MPLCONFIGDIR": str(folder)}
+        if engine == "plotly":
+            env.update({"TEMP": str(folder), "TMP": str(folder)})
         try:
             result = subprocess.run(
                 [sys.executable, str(worker), str(request), str(destination)],
@@ -1311,6 +1321,7 @@ def render_math_clip(spec, folder, video_format, frames, motion, preference, rep
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
             if result.returncode == 0 and destination.is_file() and destination.stat().st_size:
+                report(f"{name} 수학 장면 생성 완료")
                 return destination
         except (OSError, subprocess.TimeoutExpired):
             pass
@@ -1350,6 +1361,7 @@ def verify_project(script, scenes, passages, edits, media, overrides, title, car
             checked += validate_text(title, context=script)
         except MathVerificationError as error:
             raise MathVerificationError(f"상단 제목을 확인해 주세요.\n\n{error}") from None
+    numeric_engines = set()
     for index, ((query, _), passage) in enumerate(zip(scenes, passages)):
         key = (index, query, passage)
         edit = edits.get(key, {})
@@ -1365,14 +1377,15 @@ def verify_project(script, scenes, passages, edits, media, overrides, title, car
             if cards or concept or is_math:
                 original = scene_math(passage, {})
                 generated = scene_math(passage, edit) or original
-                checked += validate_visual(generated)
+                checked += validate_visual(generated, numeric_engines)
                 if concept and original and generated and original["kind"] == generated["kind"] == "curve":
                     verify_same_graph(original, generated)
                 if concept and original and generated and original["kind"] == generated["kind"] == "geometry":
                     verify_same_geometry(original, generated)
         except MathVerificationError as error:
             raise MathVerificationError(f"장면 {index + 1}의 수학 검증을 통과하지 못했습니다.\n\n{error}") from None
-    report(f"수학 검증 통과 · 수식·관계 {checked}건")
+    extra = " · 교차 검산 " + ", ".join(sorted(numeric_engines)) if numeric_engines else ""
+    report(f"수학 검증 통과 · 수식·관계 {checked}건{extra}")
 
 
 def render(output, scenes, media, seconds, report, *,
@@ -2112,6 +2125,39 @@ class App:
 
             threading.Thread(target=worker, daemon=True).start()
 
+        def copy_geogebra():
+            if self.busy:
+                return
+            selected = choices.curselection()
+            if not selected:
+                return
+            _, _, passage = keys[selected[0]]
+            edit = {"concept": field_values["concept"].get().strip()}
+            try:
+                validate_text(script)
+                if edit["concept"]:
+                    validate_text(passage + "\n" + edit["concept"], context=script)
+                spec = scene_math(passage, edit)
+                if not spec or spec["kind"] not in {"curve", "geometry"}:
+                    raise ValueError("함수 그래프 또는 기하 도형 장면을 선택해 주세요.")
+                original = scene_math(passage, {})
+                if edit["concept"] and original and original["kind"] == spec["kind"]:
+                    if spec["kind"] == "curve":
+                        verify_same_graph(original, spec)
+                    else:
+                        verify_same_geometry(original, spec)
+                commands = geogebra_commands(spec)
+            except ValueError as error:
+                messagebox.showerror("GeoGebra 명령", str(error), parent=window)
+                return
+            window.clipboard_clear()
+            window.clipboard_append("\n".join(commands))
+            messagebox.showinfo("GeoGebra 명령 복사 완료",
+                                "검증된 명령을 복사했습니다. GeoGebra 입력창에서 한 줄씩 실행할 수 있습니다.",
+                                parent=window)
+
+        ttk.Button(fields, text="GeoGebra 명령 복사", command=copy_geogebra).grid(
+            row=4, column=1, sticky="w", pady=(5, 0))
         controls = ttk.Frame(body)
         controls.pack(fill="x")
         ttk.Button(controls, text="사진·영상 1~3개 지정", command=assign).pack(side="left")
