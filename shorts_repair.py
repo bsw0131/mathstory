@@ -6,6 +6,7 @@ import random
 import re
 
 from shorts_math import geometry_marks, math_visual
+from shorts_statistics import statistics_plan, topic_for
 from shorts_verify import (
     ARITHMETIC, EQUATION, SIGNS, MathVerificationError, equation_solution,
     math_package, parse_exact, validate_text,
@@ -264,6 +265,7 @@ def parallelogram_plan(script):
 
 STRUCTURED_PLANNERS = (
     (monte_carlo_plan, "몬테카를로 · 균일 표본과 원 내부 점의 실제 집계로 장면을 구성했습니다."),
+    (statistics_plan, "확률·통계 · 재현 가능한 계산 결과와 그래프로 장면을 구성했습니다."),
     (parallelogram_plan, "평행사변형 · 대변, 각, 대각선 관계를 검산한 도형으로 장면을 구성했습니다."),
 )
 
@@ -271,9 +273,11 @@ STRUCTURED_PLANNERS = (
 def repair_script(script):
     """Return verified text, audit notes, and optional structured visual plans."""
     blocks = [block.strip() for block in re.split(r"\n\s*\n", script) if block.strip()]
-    if len(blocks) > 1 and any(is_monte_carlo_pi(block) or "평행사변형" in block for block in blocks) and any(
+    distinct_statistics = {topic for block in blocks if (topic := topic_for(block))}
+    if len(blocks) > 1 and (len(distinct_statistics) > 1 or (any(
+            is_monte_carlo_pi(block) or topic_for(block) or "평행사변형" in block for block in blocks) and any(
             re.search(r"(?<![A-Za-z])RSA(?![A-Za-z])|피타고라스|일차방정식|함수\s*그래프", block, re.IGNORECASE)
-            for block in blocks):
+            for block in blocks))):
         passages, specs, notes = [], [], []
         for block in blocks:
             corrected, changes, plan = repair_script(block)
