@@ -11,7 +11,7 @@ from contextlib import ExitStack
 from xml.etree import ElementTree
 
 from shorts_fonts import FAMILY, FONT_NAMES, find_font_directory
-from shorts_math import mathtext_formula
+from shorts_math import geometry_points_for, mathtext_formula
 
 
 BACKGROUND = "#0C0E12"
@@ -25,7 +25,7 @@ def render_manim(spec, output, horizontal, duration, animate):
     import numpy as np
     from manim import (
         Axes, Circle, Create, Dot, DOWN, FadeIn, Line, LaggedStart,
-        LEFT, MovingCameraScene, Polygon, Rectangle, RIGHT, Rotate, SVGMobject, Text, Transform, UP, VGroup, VMobject,
+        LEFT, MovingCameraScene, Polygon, RIGHT, Rotate, SVGMobject, Text, Transform, UP, VGroup, VMobject,
         FadeOut, register_font, smooth, tempconfig,
     )
     font_directory = find_font_directory()
@@ -184,30 +184,29 @@ def render_manim(spec, output, horizontal, duration, animate):
         def geometry(self, size):
             placement = 0.38 * UP
             shape = spec["shape"]
+            measures = spec.get("measurements", {})
             if shape == "circle":
                 outline = Circle(radius=size, color=ACCENT, stroke_width=6).shift(placement)
                 radius = Line(placement, placement + size * RIGHT, color=GUIDE, stroke_width=4)
-                label = self.label("r", 28, 0.7).next_to(radius, UP, buff=0.09)
+                label = self.label(measures.get("반지름", "r"), 28, 0.7).next_to(radius, UP, buff=0.09)
                 return outline, VGroup(radius, label, Dot(placement, radius=0.045, color=FOREGROUND))
             if shape == "rectangle":
-                outline = Rectangle(width=size * 2.4, height=size * 1.45, color=ACCENT,
-                                    stroke_width=6).shift(placement)
-                return outline, VGroup(self.label("w", 26, 0.7).next_to(outline, DOWN, buff=0.08),
-                                       self.label("h", 26, 0.7).next_to(outline, LEFT, buff=0.10))
-            a = np.array([-1.15 * size, -0.75 * size, 0]) + placement
-            b = np.array([1.15 * size, -0.75 * size, 0]) + placement
-            c = np.array([-1.15 * size if shape == "right" else -0.25 * size, 1.05 * size, 0]) + placement
+                points = [np.array([x, y, 0]) * size + placement for x, y in geometry_points_for(spec)]
+                outline = Polygon(*points, color=ACCENT, stroke_width=6)
+                return outline, VGroup(self.label(measures.get("가로", "w"), 26, 0.7).next_to(outline, DOWN, buff=0.08),
+                                       self.label(measures.get("세로", "h"), 26, 0.7).next_to(outline, LEFT, buff=0.10))
+            a, b, c = [np.array([x, y, 0]) * size + placement for x, y in geometry_points_for(spec)]
             outline = Polygon(a, b, c, color=ACCENT, stroke_width=6)
-            bottom = self.label(spec["labels"][0], 22, 0.6).move_to((a + b) / 2 - 0.24 * UP)
+            bottom = self.label(measures.get("밑변", spec["labels"][0]), 22, 0.6).move_to((a + b) / 2 - 0.24 * UP)
             if shape == "right":
                 corner = VGroup(Line(a + 0.22 * UP, a + 0.22 * (UP + RIGHT), color=GUIDE),
                                 Line(a + 0.22 * RIGHT, a + 0.22 * (UP + RIGHT), color=GUIDE))
-                marks = VGroup(bottom, corner, self.label("b", 23, 0.6).move_to((a + c) / 2 - 0.25 * RIGHT),
-                               self.label("c", 23, 0.6).move_to((b + c) / 2 + 0.20 * RIGHT + 0.12 * UP))
+                marks = VGroup(bottom, corner, self.label(measures.get("높이", "b"), 23, 0.6).move_to((a + c) / 2 - 0.25 * RIGHT),
+                               self.label(measures.get("빗변", "c"), 23, 0.6).move_to((b + c) / 2 + 0.20 * RIGHT + 0.12 * UP))
             else:
                 end = np.array([c[0], a[1], 0])
                 altitude = Line(c, end, color=GUIDE, stroke_width=3)
-                marks = VGroup(bottom, altitude, self.label("h", 23, 0.6).move_to((c + end) / 2 + 0.2 * RIGHT))
+                marks = VGroup(bottom, altitude, self.label(measures.get("높이", "h"), 23, 0.6).move_to((c + end) / 2 + 0.2 * RIGHT))
             return outline, marks
 
     width, height = (1280, 720) if horizontal else (720, 1280)
