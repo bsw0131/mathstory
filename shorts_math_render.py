@@ -260,7 +260,9 @@ def render_manim(spec, output, horizontal, duration, animate):
                 latex = spec.get("latex_lines", [])
                 target = (self.math_label(line, 56, canvas, color, latex[index] if index < len(latex) else None)
                           if formula else self.label(line, 37, canvas, color)).move_to(0.23 * UP)
-                badge = self.label(f"{index + 1} / {len(lines)}", 22, canvas, GUIDE).move_to(1.30 * UP)
+                headings = spec.get("headings")
+                heading = headings[index] if headings else f"{index + 1} / {len(lines)}"
+                badge = self.label(heading, 22, canvas, GUIDE).move_to(1.30 * UP)
                 transition = min(0.38, max(0.09, (end - start) * 0.36))
                 if not animate or end - start < 0.15:
                     if current is not None:
@@ -400,13 +402,16 @@ def render_matplotlib(spec, output, horizontal, duration, animate):
         steps = spec.get("step_times", [i * duration / len(values) for i in range(len(values))])
         current = fig.text(0.5, 0.53, "", ha="center", va="center", color=ACCENT,
                            fontproperties=formula_font)
+        label = fig.text(0.5, 0.65, "", ha="center", color=GUIDE, fontsize=14, fontproperties=font)
         images, holds = [], []
         try:
-            for value, start, end in zip(values, steps, [*steps[1:], duration]):
+            for index, (value, start, end) in enumerate(zip(values, steps, [*steps[1:], duration])):
                 length = end - start
                 if length <= 0:
                     continue
                 current.set_text(value)
+                if spec.get("headings"):
+                    label.set_text(spec["headings"][index])
                 current.set_fontsize(32)
                 current.set_alpha(1)
                 fig.canvas.draw()
