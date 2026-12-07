@@ -16,6 +16,34 @@ FUNCTIONS = {"sin": math.sin, "cos": math.cos, "tan": math.tan, "sqrt": math.sqr
              "log": math.log10, "ln": math.log, "exp": math.exp, "abs": abs}
 OPERATORS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
              ast.Div: operator.truediv, ast.Pow: operator.pow}
+GEOMETRY_POINTS = {
+    "right": ((-1.15, -0.75), (1.15, -0.75), (-1.15, 1.05)),
+    "triangle": ((-1.15, -0.75), (1.15, -0.75), (-0.25, 1.05)),
+    "rectangle": ((-1.2, -0.725), (1.2, -0.725), (1.2, 0.725), (-1.2, 0.725)),
+}
+
+
+def geometry_data(text):
+    return dict(re.findall(
+        r"(반지름|밑변|높이|가로|세로|빗변)(?:의 길이)?(?:은|는|이|가)?\s*(-?\d+(?:\.\d+)?)", text))
+
+
+def geometry_points_for(spec):
+    shape = spec["shape"]
+    original = GEOMETRY_POINTS[shape]
+    records = spec.get("measurements", {})
+    names = ("가로", "세로") if shape == "rectangle" else ("밑변", "높이")
+    if not all(name in records for name in names):
+        return original
+    width, height = (float(records[name]) for name in names)
+    if not 0 < min(width, height) or not math.isfinite(width + height):
+        return original
+    scale = min(2.3 / width, 1.8 / height)
+    x_min, x_max = min(x for x, _ in original), max(x for x, _ in original)
+    y_min, y_max = min(y for _, y in original), max(y for _, y in original)
+    return tuple(
+        (((x - x_min) / (x_max - x_min) - 0.5) * width * scale,
+         ((y - y_min) / (y_max - y_min) - 0.5) * height * scale) for x, y in original)
 LATEX_BLOCK = re.compile(
     r"(?<!\\)\$\$(?P<display>.*?)\$\$|(?<!\\)\$(?P<inline>[^$\n]+?)\$"
     r"|\\\[(?P<bracket>.*?)\\\]|\\\((?P<paren>.*?)\\\)", re.DOTALL)
@@ -177,18 +205,20 @@ def math_visual(text):
     if re.search(r"피타고라스|직각\s*삼각형", text):
         return {"kind": "geometry", "title": "직각삼각형의 세 변", "shape": "right",
                 "formula": "a² + b² = c²" if re.search(r"피타고라스|제곱|빗변", text) else "",
-                "labels": ["a", "b", "c"]}
+                "labels": ["a", "b", "c"], "measurements": geometry_data(text)}
     if re.search(r"원(?:의|에서|을|은)|반지름|원주율", text) and re.search(r"반지름|넓이|지름|둘레", text):
         formula = "A = πr²" if "넓이" in text else "C = 2πr" if "둘레" in text or "원주" in text else "d = 2r" if "지름" in text else ""
         return {"kind": "geometry", "title": "원의 넓이" if "넓이" in text else "원과 반지름",
-                "shape": "circle", "formula": formula, "labels": ["r"],
+                "shape": "circle", "formula": formula, "labels": ["r"], "measurements": geometry_data(text),
                 "rotate_radius": bool(re.search(r"반지름.*(?:움직|회전|돌)", text))}
     if "직사각형" in text and re.search(r"넓이|가로|세로", text):
         return {"kind": "geometry", "title": "직사각형의 넓이", "shape": "rectangle",
-                "formula": "A = w × h" if "넓이" in text else "", "labels": ["w", "h"]}
+                "formula": "A = w × h" if "넓이" in text else "", "labels": ["w", "h"],
+                "measurements": geometry_data(text)}
     if re.search(r"삼각형", text) and re.search(r"밑변|높이|넓이", text):
         return {"kind": "geometry", "title": "삼각형의 넓이", "shape": "triangle",
-                "formula": "A = bh / 2" if "넓이" in text else "", "labels": ["b", "h"]}
+                "formula": "A = bh / 2" if "넓이" in text else "", "labels": ["b", "h"],
+                "measurements": geometry_data(text)}
     equations = re.findall(r"(?<!\w)(?:[0-9a-dxX][0-9a-dxX ^²³+−\-×÷*/().]*?)\s*=\s*"
                            r"[0-9a-dxX+−\-][0-9a-dxX ^²³+−\-×÷*/().]*", text)
     equations = list(dict.fromkeys(equation.strip().rstrip(".") for equation in equations
