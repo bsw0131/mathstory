@@ -11,6 +11,8 @@ def render_engines(spec, preference):
     kind = spec["kind"]
     if preference == "기본 벡터" or kind == "monte-carlo-pi":
         return ()
+    if kind == "statistics":
+        return ("manim", "matplotlib") if preference == "Manim 우선" else ("matplotlib", "manim")
     if kind == "curve":
         manual = {"Manim 우선": "manim", "Matplotlib 우선": "matplotlib", "Plotly 우선": "plotly"}
         order = ("matplotlib", "plotly", "manim") if len(spec["segments"]) > 1 else ("matplotlib", "manim", "plotly")
