@@ -156,11 +156,28 @@ def render_manim(spec, output, horizontal, duration, animate):
             first.remove(legs)
             self.add(pieces[0])
             self.hold_until(area_at)
+            labels = VGroup()
+            for piece in pieces:
+                vertices = piece.get_vertices()
+                position = vertices.mean(axis=0)
+                # An inscribed label stays inside even for a very narrow triangle.
+                limits = [np.linalg.norm(np.cross(v - u, position - u)) / np.linalg.norm(v - u)
+                          for u, v in zip(vertices, np.roll(vertices, -1, axis=0))]
+                diameter = 1.65 * min(limits)
+                if diameter >= 0.14:
+                    label = self.label(spec["triangle_area"], 27, diameter).move_to(position)
+                    if label.height > diameter:
+                        label.scale_to_fit_height(diameter)
+                    labels.add(label)
+            center_label = self.label(spec["area"], 39, min(1.1, middle.width / 2)).move_to(middle)
+            labels.add(center_label)
+            labels.set_z_index(2)
+            self.show(labels, min(0.35, (proof_at - area_at) / 6))
             area = self.math_label(f'{spec["outer_area"]} − {spec["triangles_area"]} = {spec["area"]}',
                                    39, min(3.45, canvas - 0.25), ACCENT).move_to(1.19 * DOWN)
             self.show(area, min(0.55, (proof_at - area_at) / 3))
             self.hold_until(proof_at)
-            diagram = VGroup(outer, *pieces, length, middle)
+            diagram = VGroup(outer, *pieces, length, middle, labels)
             available = duration - proof_at
             if animate and available > 0.42:
                 self.play(diagram.animate.scale(0.64).move_to(0.91 * UP), run_time=min(0.7, available / 5),
@@ -169,13 +186,15 @@ def render_manim(spec, output, horizontal, duration, animate):
                 diagram.scale(0.64).move_to(0.91 * UP)
 
             matching = bool(shutil.which("latex") and shutil.which("dvisvgm"))
-            stages = [
-                (r"(a+b)^2=2ab+c^2", "(a+b)² = 2ab + c²"),
-                (r"a^2+2ab+b^2=2ab+c^2", "a² + 2ab + b² = 2ab + c²"),
-                (r"a^2+b^2=c^2", "a² + b² = c²"),
-            ]
-            for i, (tex, display) in enumerate(stages):
-                self.hold_until(proof_at + available * (0, 0.30, 0.55)[i])
+            heading = None
+            for i, row in enumerate(spec["equations"]):
+                self.hold_until(proof_at + available * i / len(spec["equations"]))
+                tex, display = row["tex"], row["display"]
+                next_heading = self.label(row["heading"], 25, canvas - 0.32, GUIDE).move_to(0.70 * DOWN)
+                if heading:
+                    self.remove(heading)
+                heading = next_heading
+                self.add(heading)
                 if matching:
                     try:
                         target = MathTex(tex, substrings_to_isolate=["a^2", "b^2", "2ab", "c^2", "="],
@@ -188,12 +207,14 @@ def render_manim(spec, output, horizontal, duration, animate):
                     target.scale_to_fit_width(canvas - 0.25)
                 target.move_to(area)
                 if animate and available > 0.42:
-                    action = TransformMatchingTex(area, target) if matching and i else Transform(area, target)
-                    self.play(action, run_time=min(0.48, available / 8), rate_func=smooth)
-                    if matching:
-                        self.remove(area)
-                        self.add(target)
-                        area = target
+                    transition = min(0.38, available / 10)
+                    if matching and isinstance(area, MathTex):
+                        self.play(TransformMatchingTex(area, target), run_time=transition, rate_func=smooth)
+                    else:
+                        # Interpolating a whole SVG can briefly turn a sign or superscript into another glyph.
+                        self.play(FadeOut(area), run_time=transition / 2)
+                        self.play(FadeIn(target), run_time=transition / 2)
+                    area = target
                 else:
                     area.become(target)
 
