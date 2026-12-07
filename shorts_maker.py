@@ -24,7 +24,7 @@ from urllib.request import Request, urlopen
 import uuid
 
 from shorts_timing import align_script, focus_frame, spoken_characters, transcribe_narration
-from shorts_math import LATEX_BLOCK, VISUAL_NAMES, geometry_mark_paths, geometry_marks, geometry_points_for, group_beats, join_proof_lines, latex_caption, math_visual, step_frames
+from shorts_math import LATEX_BLOCK, VISUAL_NAMES, geometry_mark_paths, geometry_marks, geometry_points_for, group_beats, join_proof_lines, latex_caption, latex_plain, math_visual, step_frames
 from shorts_fonts import FAMILY as TEXT_FAMILY, FONT_NAMES, find_font_directory
 from shorts_verify import MathVerificationError, math_sensitive, validate_text, validate_visual, verify_same_geometry, verify_same_graph
 from shorts_repair import monte_carlo_points, repair_script
@@ -198,6 +198,9 @@ PAPER_WHITE = "F5F6F8"
 WARM_ORANGE = "409FFF"
 MUTED_LABEL = "B8BEC8"
 CHART_GRID = "3E3834"
+CAPTION_MATH_ATOM = r"[()0-9a-zA-Zα-ωΑ-Ω²³⁴⁵^.,]+"
+CAPTION_MATH_SIDE = rf"[+−-]?\s*{CAPTION_MATH_ATOM}(?:\s*[+−×÷*/^-]\s*{CAPTION_MATH_ATOM})*"
+CAPTION_RELATION = re.compile(rf"{CAPTION_MATH_SIDE}\s*[=≈≡≤≥<>]\s*{CAPTION_MATH_SIDE}")
 
 
 def caption_width(text):
@@ -248,7 +251,20 @@ def caption_layout(words):
 def subtitle_cues(text):
     cues = []
     for sentence in script_lines(latex_caption(text)):
-        words = sentence.split()
+        # Treat a complete inline relation as one wrapping unit.
+        words = []
+        offset = 0
+        for match in CAPTION_RELATION.finditer(sentence):
+            words.extend(sentence[offset:match.start()].split())
+            expression = match[0].strip()
+            end = match.end()
+            suffix = re.match(r"[가-힣]+[.!?,]?", sentence[end:])
+            if suffix:
+                expression += suffix[0]
+                end += len(suffix[0])
+            words.append(expression)
+            offset = end
+        words.extend(sentence[offset:].split())
         while words:
             if len(words) == 1 or caption_width(" ".join(words)) <= 2 * CAPTION_MAX_WIDTH * CAPTION_FONT_SIZE / 59:
                 full = caption_layout(words)
@@ -387,15 +403,24 @@ def silent_step_positions(passage, frames):
     return result
 
 
-def write_subtitles(path, passage, frames, spoken_ranges=None):
+def write_subtitles(path, passage, frames, spoken_ranges=None, *, displayed_equation=""):
     cues = subtitle_cues(passage)
     ranges = caption_schedule(cues, frames) if spoken_ranges is None else spoken_ranges
     events = []
+    displayed = re.sub(r"\s+", "", displayed_equation).replace("−", "-")
     for (cue, size), timing_range in zip(cues, ranges):
         if timing_range is None:
             continue
         start, end = timing_range
         if end > start:
+            if size < 59 and displayed:
+                def describe(match):
+                    value = match[0].strip().rstrip(".")
+                    normalized = re.sub(r"\s+", "", value).replace("−", "-")
+                    return match[0].replace(value, "화면의 식") if normalized == displayed else match[0]
+                updated = CAPTION_RELATION.sub(describe, " ".join(cue))
+                if updated != " ".join(cue):
+                    cue, size = caption_layout(updated.split())
             timing = f"{subtitle_time(start)},{subtitle_time(end)},Caption,,0,0,0,,"
             half_width = round(max(caption_width(line) for line in cue) * size / CAPTION_FONT_SIZE / 2) + 22
             line_height = round(CAPTION_LINE_HEIGHT * size / CAPTION_FONT_SIZE)
@@ -595,7 +620,8 @@ def pencil_outline(points, width, offset=0):
     return polygon(sides[0] + sides[1][::-1])
 
 
-def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_positions=None, step_headings=()):
+def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_positions=None, step_headings=(),
+               step_accents=()):
     title, lines = card[:2]
     variant = card[2] if len(card) == 3 else None
     # Keep the reveal short so the completed card remains readable for most of the scene.
@@ -638,10 +664,9 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
                 count = math.ceil((step + 1) * len(full) / duration)
                 reveal = tags + full[:count] + r"{\alpha&HFF&}" + full[count:]
                 emit(2, start + step, start + step + 1, reveal)
-        if accent and (offset := full.find(ass_text(accent))) >= 0:
-            accent_end = offset + len(ass_text(accent))
-            full = (full[:offset] + fr"{{\c&H{WARM_ORANGE}&}}" + full[offset:accent_end]
-                    + fr"{{\c&H{color}&}}" + full[accent_end:])
+        if accent:
+            highlighted = ass_text(accent)
+            full = full.replace(highlighted, fr"{{\c&H{WARM_ORANGE}&}}{highlighted}{{\c&H{color}&}}")
         fade = fr"{{\fad({0 if duration else 140},{fade_out})}}" if window else ""
         zoom = r"{\fscx96\fscy96\t(0,240,\fscx103\fscy103)\t(240,430,\fscx100\fscy100)}" if window and settle else ""
         emit(2, start + duration, end, tags + fade + zoom + full)
@@ -938,7 +963,8 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
                 text(691, 40, step_headings[index], color=MUTED_LABEL, start=start, end=end)
             if variant == "formula-steps":
                 text(855, 132, line, color=color, start=start, end=end,
-                     fade_out=120 if index < len(lines) - 1 else 0, settle=index == len(lines) - 1)
+                     fade_out=120 if index < len(lines) - 1 else 0, settle=index == len(lines) - 1,
+                     accent=step_accents[index] if index < len(step_accents) else None)
             else:
                 rows = wrap_complete_sentence(line)
                 for row, value in enumerate(rows):
@@ -1521,6 +1547,10 @@ def render(output, scenes, media, seconds, report, *,
            script="", motion=False, captions=False, cards=False, overrides=None, pixabay_key="",
            title=None, edits=None, narration=None, include_voice=True, preview_index=None,
            asset_cache=None, cache_dir=None, video_format=SHORTS, math_engine=MATH_ENGINES[0]):
+    def duplicate_heading(value):
+        normalize = lambda text: re.sub(r"[^\w]+", "", text).casefold()
+        return bool(value and headline and normalize(value) == normalize(headline))
+
     output = output.resolve()
     temp_output = output.with_name(f".shorts-{uuid.uuid4().hex}.mp4")
     sources = []
@@ -1619,7 +1649,9 @@ def render(output, scenes, media, seconds, report, *,
                     length = sum(timeline[i]["frames"] for i in indices)
                     if length > 75 * FPS:
                         continue
-                    clip = render_math_clip({**spec, "continuous": True}, cache_dir or work, video_format,
+                    clip = render_math_clip({**spec, "continuous": True,
+                                             "title": "" if duplicate_heading(spec["title"]) else spec["title"]},
+                                            cache_dir or work, video_format,
                                             length, motion, "Manim 우선", report)
                     if clip and clip.suffix == ".mp4":
                         start = timeline[indices[0]]["offset"]
@@ -1667,6 +1699,8 @@ def render(output, scenes, media, seconds, report, *,
                         constructions.append((index + 1, geogebra_commands(current_visual)))
                 positions = None
                 step_headings = ()
+                step_accents = ()
+                displayed_equation = ""
                 if card and not (force_text or index in text_only_indices or structured or continuous_clip):
                     spec = scene_math(passage, edit)
                     if spec is None and not (media or fixed_source or edit.get("concept") or edit.get("heading")):
@@ -1684,10 +1718,16 @@ def render(output, scenes, media, seconds, report, *,
                             spec = {**spec, "step_times": [frame / FPS for frame in positions]}
                             card = native_math_card(spec)
                             step_headings = spec.get("headings", ())
+                            step_accents = [latex_plain(parts[1]).replace("/", "÷") if parts else None
+                                            for parts in spec.get("operation_pieces", ())]
+                            if spec["kind"] == "formula":
+                                displayed_equation = spec["lines"][0]
                         if spec["kind"] in {"curve", "geometry"}:
                             constructions.append((index + 1, geogebra_commands(spec)))
                         if edit.get("heading"):
                             spec = {**spec, "title": edit["heading"]}
+                        if duplicate_heading(spec["title"]):
+                            spec = {**spec, "title": ""}
                         math_clip = render_math_clip(spec, cache_dir or work, video_format, frames,
                                                      motion, math_engine, report)
                 if fixed_source:
@@ -1735,12 +1775,17 @@ def render(output, scenes, media, seconds, report, *,
                         card = fallback_card(passage, query, script)
                 if card and not math_clip:
                     report(f"장면 {index + 1}/{len(scenes)} · 설명 카드")
+                    card_heading = edit.get("heading") or card[0]
+                    if duplicate_heading(card_heading):
+                        card = ("", *card[1:])
+                        card_heading = ""
                     write_card(work / f"card-{index:02d}.ass", card, frames, motion,
-                               heading=edit.get("heading"), focus_at=focus_at, step_positions=positions,
-                               step_headings=step_headings)
+                               heading=card_heading, focus_at=focus_at, step_positions=positions,
+                               step_headings=step_headings, step_accents=step_accents)
                 segment = f"scene-{index:02d}.mp4"
                 if captions and passage:
-                    write_subtitles(work / f"caption-{index:02d}.ass", passage, frames, timing.get("ranges"))
+                    write_subtitles(work / f"caption-{index:02d}.ass", passage, frames, timing.get("ranges"),
+                                    displayed_equation=displayed_equation)
                 if headline:
                     write_headline(work / f"title-{index:02d}.ass", headline, frames, media=not bool(card))
                 for kind in ("card", "caption", "title"):
