@@ -24,7 +24,7 @@ from urllib.request import Request, urlopen
 import uuid
 
 from shorts_timing import align_script, focus_frame, spoken_characters, transcribe_narration
-from shorts_math import LATEX_BLOCK, VISUAL_NAMES, geometry_points_for, group_beats, join_proof_lines, latex_caption, math_visual, step_frames
+from shorts_math import LATEX_BLOCK, VISUAL_NAMES, geometry_mark_paths, geometry_marks, geometry_points_for, group_beats, join_proof_lines, latex_caption, math_visual, step_frames
 from shorts_fonts import FAMILY as TEXT_FAMILY, FONT_NAMES, find_font_directory
 from shorts_verify import MathVerificationError, math_sensitive, validate_text, validate_visual, verify_same_geometry, verify_same_graph
 from shorts_repair import repair_script
@@ -539,7 +539,10 @@ def scene_math(passage, edit):
     whole = math_visual(text)
     if whole and whole["kind"] in {"proof", "formula"} and len(whole["lines"]) > 1:
         return whole
-    return next((shape for line in script_lines(text) if (shape := math_visual(line))), None) or whole
+    spec = next((shape for line in script_lines(text) if (shape := math_visual(line))), None) or whole
+    if spec and spec["kind"] == "geometry" and spec["shape"] != "circle":
+        spec["marks"] = geometry_marks(geometry_points_for(spec), text)
+    return spec
 
 
 def native_math_card(spec):
@@ -613,6 +616,14 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
             segment = [(a[0] + (b[0] - a[0]) * portion, a[1] + (b[1] - a[1]) * portion)
                        for portion in (lo, hi)]
             draw(pencil_outline(segment, 3), MUTED_LABEL, start=start)
+
+    def geometry_guides(points, marks, start):
+        colors = {"highlight": WARM_ORANGE, "equal": "F7D594", "parallel": "F7D594",
+                  "altitude": "F7D594", "angle": "C6EBFF", "right": "C6EBFF"}
+        for kind, path in geometry_mark_paths(points, marks):
+            for a, b in zip(path, path[1:]):
+                if a != b:
+                    draw(pencil_outline([a, b], 4 if kind != "highlight" else 7), colors[kind], start=start)
 
     def text(y, size, value, *, x=522, color=PAPER_WHITE, start=0, end=frames, type_on=False, accent=None,
              fade_out=0, settle=False):
@@ -756,9 +767,11 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
                              x=x, start=window)
             if stage:
                 draw(polygon(inner), WARM_ORANGE, start=window)
+                geometry_guides(inner, lines["marks"], frames // 2 if stage == 1 else 0)
                 text(880, 75, f'{lines["area"]}' if stage == 2 else "c²", color="20170D", start=window)
                 dashed((292, 1132), (752, 1132), window)
             else:
+                geometry_guides([inner[0], corners[0], inner[1]], lines["triangle_marks"], window)
                 dashed((inner[0][0], 1143), (752, 1143), window)
                 dashed((781, corners[0][1]), (781, inner[1][1]), window)
                 text(1170, 44, lines["b"], x=(inner[0][0] + 752) // 2, start=window)
@@ -808,9 +821,6 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
             outline.append(base)
             text(964, 38, measures.get("밑변", "a" if shape == "right" else "b"), start=reveal_mark)
             if shape == "right":
-                x, y = base
-                draw(rectangle(x, y - 33, x + 33, y - 29), MUTED_LABEL, start=reveal_mark)
-                draw(rectangle(x + 29, y - 33, x + 33, y), MUTED_LABEL, start=reveal_mark)
                 dashed((base[0] - 22, base[1]), (vertex[0] - 22, vertex[1]), reveal_mark)
                 dashed((end[0] + 15, end[1] - 15), (vertex[0] + 15, vertex[1] - 15), reveal_mark)
                 text(807, 38, measures.get("높이", "b"), x=274, start=reveal_mark)
@@ -819,6 +829,8 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
                 dashed(vertex, (vertex[0], base[1]), reveal_mark)
                 text(807, 38, measures.get("높이", "h"), x=vertex[0] + 25, start=reveal_mark)
         trace(outline, after_title, 18)
+        if shape != "circle":
+            geometry_guides(outline[:-1], lines[1].get("marks", []), reveal_mark)
         if lines[0]:
             text(1139, 106, lines[0], color=WARM_ORANGE, start=reveal_mark, type_on=True)
     elif variant == "computed-curve":
@@ -1589,6 +1601,8 @@ def render(output, scenes, media, seconds, report, *,
                 if card and not (force_text or proof or continuous_clip):
                     spec = scene_math(passage, edit)
                     if spec:
+                        if spec["kind"] == "geometry":
+                            card = native_math_card(spec)
                         if spec["kind"] in {"formula", "proof"} and len(spec["lines"]) > 1:
                             characters = timing.get("character_frames")
                             if characters is None:
