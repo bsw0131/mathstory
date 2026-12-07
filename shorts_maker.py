@@ -1331,12 +1331,14 @@ def download(url, path):
             raise OSError("영상 파일을 끝까지 받지 못했습니다.")
 
 
-def download_stock(choices, path, provider, query):
+def download_stock(choices, path, provider, query, *, accept=None):
     errors = []
     for video, url in choices[:5]:
         for variant in dict.fromkeys([url, *video.get("alternate_urls", [])[:2]]):
             try:
                 download(variant, path)
+                if accept is not None and not accept(path):
+                    break
                 return video
             except HTTPError as error:
                 error.close()
@@ -1360,6 +1362,30 @@ def find_ffmpeg():
         return imageio_ffmpeg.get_ffmpeg_exe()
     except (ImportError, RuntimeError):
         raise RuntimeError("FFmpeg 설치가 필요합니다. 함께 제공된 실행 파일로 시작해 주세요.") from None
+
+
+def image_signature(path, executable):
+    """Fingerprint decoded RGB pixels so copies with different names or encodings match."""
+    try:
+        from PIL import Image, ImageOps
+        with Image.open(path) as image:
+            sample = ImageOps.exif_transpose(image).convert("RGB").resize((32, 32), Image.Resampling.LANCZOS)
+            return sample.tobytes()
+    except (ImportError, OSError, ValueError):
+        result = subprocess.run([executable, "-v", "error", "-nostdin", "-i", str(path),
+                                 "-vf", "scale=32:32:flags=lanczos", "-frames:v", "1",
+                                 "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"],
+                                capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        if result.returncode == 0 and len(result.stdout) == 32 * 32 * 3:
+            return result.stdout
+        return None
+
+
+def repeated_image(signature, previous):
+    return signature is not None and any(
+        signature == other or sum(abs(a - b) for a, b in zip(signature, other)) <= len(signature) * 4
+        for other in previous
+    )
 
 
 def ffmpeg(executable, args, cwd, *, output=None):
@@ -1556,6 +1582,7 @@ def render(output, scenes, media, seconds, report, *,
     sources = []
     constructions = []
     used = set()
+    image_signatures = []
     if media:
         count = min(len(media), seconds * 2)
         scenes = [("", ((index + 1) * seconds * FPS // count)
@@ -1626,6 +1653,22 @@ def render(output, scenes, media, seconds, report, *,
     if preview_index is not None and not 0 <= preview_index < len(scenes):
         raise ValueError("미리 볼 장면을 선택해 주세요.")
     executable = find_ffmpeg()
+    manual_sources = {}
+    for index, ((query, _), passage) in enumerate(zip(scenes, passages)):
+        paths = overrides.get((index, query, passage)) or ([media[index]] if media else ())
+        if not paths:
+            continue
+        unique = []
+        for name in paths:
+            path = Path(name).resolve()
+            if path.suffix.lower() in STILL_SUFFIXES:
+                signature = image_signature(path, executable)
+                if repeated_image(signature, image_signatures):
+                    continue
+                if signature is not None:
+                    image_signatures.append(signature)
+            unique.append(path)
+        manual_sources[index] = unique
     search_results = {}
     try:
         workspace = tempfile.TemporaryDirectory(prefix=".shorts-work-", dir=output.parent)
@@ -1680,7 +1723,8 @@ def render(output, scenes, media, seconds, report, *,
                     focus_at = focus_frame(spoken_passage, edit["keyword"],
                                            [round(i * frames / max(1, len(characters))) for i in range(len(characters))])
                 report(f"장면 {index + 1}/{len(scenes)} 처리 중" + (f" · {query}" if query else ""))
-                fixed_source = overrides.get(scene_key)
+                paths = manual_sources.get(index)
+                fixed_source = bool(paths)
                 use_verified_card = cards or repair_notes or edit.get("concept") or math_sensitive(passage)
                 card = scene_card(passage, script, edit) if use_verified_card and not media and not fixed_source else None
                 structured = bool(proof and specs[index]["kind"] != "ordinary")
@@ -1696,6 +1740,8 @@ def render(output, scenes, media, seconds, report, *,
                     card = fallback_card(passage, query, script)
                 elif repair_notes and not passage:
                     card = ("", [])
+                if paths == []:
+                    card = fallback_card(passage, query, script)
                 if math_sensitive(passage) and not card:
                     card = fallback_card(passage, query, script)
                 continuous_clip, clip_offset = shared_clips.get(index, (None, 0))
@@ -1740,19 +1786,23 @@ def render(output, scenes, media, seconds, report, *,
                         math_clip = render_math_clip(spec, cache_dir or work, video_format, frames,
                                                      motion, math_engine, report)
                 if fixed_source:
-                    paths = [Path(path).resolve() for path in fixed_source]
                     source = paths[0]
                     sources.extend(f"장면 {index + 1} | {path.name} | 사용자가 CC0 또는 전 세계 퍼블릭 도메인 확인"
                                    for path in paths)
-                elif media:
-                    source = Path(media[index]).resolve()
-                    sources.append(f"장면 {index + 1} | {source.name} | 사용자가 CC0 또는 전 세계 퍼블릭 도메인 확인")
                 elif not card:
                     item = None
                     asset_key = (scene_key, bool(pixabay_key), video_format)
                     saved = asset_cache.get(asset_key) if asset_cache is not None else None
-                    if saved and Path(saved[1]).is_file():
-                        item, source = saved
+                    def accept_image(path):
+                        signature = image_signature(path, executable)
+                        if signature is None or repeated_image(signature, image_signatures):
+                            return False
+                        image_signatures.append(signature)
+                        return True
+
+                    if (saved and Path(saved[1]).is_file() and saved[0]["id"] not in used
+                            and (Path(saved[1]).suffix.lower() not in STILL_SUFFIXES or accept_image(saved[1]))):
+                        item, source = saved[0], Path(saved[1])
                     routes = [("Wikimedia Commons", True), ("Wikimedia Commons", False)]
                     if pixabay_key:
                         routes = [("Pixabay", True), ("Pixabay", False), *routes]
@@ -1763,12 +1813,13 @@ def render(output, scenes, media, seconds, report, *,
                                 search_results[cache_key] = (pixabay_media(query, pixabay_key, video=is_video)
                                                              if provider == "Pixabay"
                                                              else commons_media(query, video=is_video))
-                            choices = sorted(search_results[cache_key], key=lambda choice: (
-                                choice[0]["id"] in used, media_fit(choice[0], video_format)))
+                            choices = sorted((choice for choice in search_results[cache_key] if choice[0]["id"] not in used),
+                                             key=lambda choice: media_fit(choice[0], video_format))
                             if choices:
                                 source = ((cache_dir / uuid.uuid4().hex).with_suffix(".webm" if is_video else ".jpg")
                                           if cache_dir else work / ("source.webm" if is_video else "source.jpg"))
-                                item = download_stock(choices, source, provider, query)
+                                item = download_stock(choices, source, provider, query,
+                                                      accept=None if is_video else accept_image)
                                 if asset_cache is not None and cache_dir is not None:
                                     asset_cache[asset_key] = (item, source)
                                 break
