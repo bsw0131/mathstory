@@ -208,6 +208,9 @@ def render_manim(spec, output, horizontal, duration, animate):
             else:
                 diagram.scale(0.64).move_to(0.91 * UP)
 
+            correspondence = self.label(f'a + b = {spec["side"]}   ·   c² = {spec["area"]}',
+                                        22, min(3.35, canvas - 0.30), FOREGROUND).move_to(0.25 * DOWN)
+            self.add(correspondence)
             matching = bool(shutil.which("latex") and shutil.which("dvisvgm"))
             heading = None
             for i, row in enumerate(spec["equations"]):
