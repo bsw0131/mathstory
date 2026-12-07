@@ -637,8 +637,9 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
                 reveal = tags + full[:count] + r"{\alpha&HFF&}" + full[count:]
                 emit(2, start + step, start + step + 1, reveal)
         if accent and (offset := full.find(ass_text(accent))) >= 0:
-            end = offset + len(ass_text(accent))
-            full = full[:offset] + fr"{{\c&H{WARM_ORANGE}&}}" + full[offset:end] + fr"{{\c&H{color}&}}" + full[end:]
+            accent_end = offset + len(ass_text(accent))
+            full = (full[:offset] + fr"{{\c&H{WARM_ORANGE}&}}" + full[offset:accent_end]
+                    + fr"{{\c&H{color}&}}" + full[accent_end:])
         fade = fr"{{\fad({0 if duration else 140},{fade_out})}}" if window else ""
         zoom = r"{\fscx96\fscy96\t(0,240,\fscx103\fscy103)\t(240,430,\fscx100\fscy100)}" if window and settle else ""
         emit(2, start + duration, end, tags + fade + zoom + full)
