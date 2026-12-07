@@ -262,6 +262,12 @@ def parallelogram_plan(script):
     return "\n".join(narration), narration, specs
 
 
+STRUCTURED_PLANNERS = (
+    (monte_carlo_plan, "몬테카를로 · 균일 표본과 원 내부 점의 실제 집계로 장면을 구성했습니다."),
+    (parallelogram_plan, "평행사변형 · 대변, 각, 대각선 관계를 검산한 도형으로 장면을 구성했습니다."),
+)
+
+
 def repair_script(script):
     """Return verified text, audit notes, and optional structured visual plans."""
     blocks = [block.strip() for block in re.split(r"\n\s*\n", script) if block.strip()]
@@ -280,14 +286,11 @@ def repair_script(script):
                 passages.append(corrected)
                 specs.append({"kind": "ordinary", "title": "수학 설명"})
         return "\n".join(passages), notes, (passages, specs)
-    simulation = monte_carlo_plan(script)
-    if simulation:
-        text, passages, specs = simulation
-        return text, ["몬테카를로 · 균일 표본과 원 내부 점의 실제 집계로 장면을 구성했습니다."], (passages, specs)
-    quadrilateral = parallelogram_plan(script)
-    if quadrilateral:
-        text, passages, specs = quadrilateral
-        return text, ["평행사변형 · 대변, 각, 대각선 관계를 검산한 도형으로 장면을 구성했습니다."], (passages, specs)
+    for planner, note in STRUCTURED_PLANNERS:
+        plan = planner(script)
+        if plan:
+            text, passages, specs = plan
+            return text, [note], (passages, specs)
     try:
         validate_text(script)
         return script, [], None
