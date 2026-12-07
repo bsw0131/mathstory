@@ -1,8 +1,92 @@
 """Independent numerical checks and export of verified construction commands."""
 
 import math
+import re
 
-from shorts_math import GEOMETRY_POINTS
+from shorts_math import GEOMETRY_POINTS, geometry_points_for, latex_plain
+
+
+def render_engines(spec, preference):
+    """Prefer the renderer that fits the visual, while preserving explicit preferences."""
+    kind = spec["kind"]
+    if preference == "기본 벡터" or kind == "monte-carlo-pi":
+        return ()
+    if kind == "curve":
+        manual = {"Manim 우선": "manim", "Matplotlib 우선": "matplotlib", "Plotly 우선": "plotly"}
+        order = ("matplotlib", "plotly", "manim") if len(spec["segments"]) > 1 else ("matplotlib", "manim", "plotly")
+        first = manual.get(preference, order[0])
+        return (first, *(engine for engine in order if engine != first))
+    if kind == "formula":
+        return ("matplotlib", "manim") if preference == "Matplotlib 우선" else ("manim", "matplotlib")
+    return ("manim",)
+
+
+def solved_equation(spec):
+    """Build only equivalent algebra steps and check their full real solution sets."""
+    if spec["kind"] != "formula" or len(spec["lines"]) != 1:
+        return spec
+    from shorts_verify import MathVerificationError, equation_solution, math_package, parse_exact
+
+    raw = (spec.get("latex_lines") or spec["lines"])[0]
+    left, sep, right = raw.partition("=")
+    if not sep or "=" in right:
+        return spec
+    try:
+        solution = equation_solution(left, right, "=")
+        if solution is None:
+            return spec
+        variable, roots = solution
+        sp = math_package()
+        a, a_exclusions = parse_exact(left)
+        b, b_exclusions = parse_exact(right)
+        polynomial = (a - b).as_poly(variable)
+        if a_exclusions or b_exclusions or polynomial is None or polynomial.degree() != 1:
+            return spec
+        if not isinstance(roots, sp.FiniteSet) or len(roots) != 1:
+            return spec
+        coefficient, offset = polynomial.all_coeffs()
+        result = next(iter(roots))
+        steps = [(sp.latex(a), sp.latex(b)), (sp.latex(coefficient * variable), sp.latex(-offset)),
+                 (str(variable), sp.latex(result))]
+        equations = []
+        for lhs, rhs in steps:
+            equation_solution(lhs, rhs, "=", solution)
+            tex = f"{lhs} = {rhs}"
+            if tex not in equations:
+                equations.append(tex)
+        return {**spec, "title": "일차방정식 풀기", "lines": [latex_plain(line) for line in equations],
+                "latex_lines": equations}
+    except MathVerificationError:
+        return spec
+
+
+def rsa_visual(text, context):
+    """A bounded educational RSA example with actual key and residue calculations."""
+    if not re.search(r"(?<![A-Za-z])RSA(?![A-Za-z])", text + " " + context, re.IGNORECASE):
+        return None
+    if not re.search(r"공개\s*키|비밀\s*키|복호화|암호화|소인수분해|두\s*소수|소수\s*두", text):
+        return None
+    from shorts_verify import MathVerificationError, math_package
+
+    sp = math_package()
+    p, q, e, message = 5, 11, 3, 7
+    n = p * q
+    phi = (p - 1) * (q - 1)
+    d = int(sp.mod_inverse(e, phi))
+    encrypted = pow(message, e, n)
+    plain = pow(encrypted, d, n)
+    if (sp.factorint(n) != {p: 1, q: 1} or sp.totient(n) != phi or (e * d) % phi != 1
+            or plain != message or any(pow(pow(m, e, n), d, n) != m for m in range(n))):
+        raise MathVerificationError("RSA 예제의 키 또는 모듈러 연산을 검증하지 못했습니다.")
+    rows = [
+        ("두 소수의 곱", f"{p} × {q} = {n}", fr"{p}\times {q}={n}"),
+        ("공개 지수와 비밀 지수", f"{e} × {d} ≡ 1 (mod {phi})", fr"{e}\times {d}\equiv 1\ (\mathrm{{mod}}\ {phi})"),
+        ("공개키로 암호화", f"{message}³ ≡ {encrypted} (mod {n})", fr"{message}^{{{e}}}\equiv {encrypted}\ (\mathrm{{mod}}\ {n})"),
+        ("비밀키로 복호화", f"{encrypted}^{d} ≡ {plain} (mod {n})", fr"{encrypted}^{{{d}}}\equiv {plain}\ (\mathrm{{mod}}\ {n})"),
+    ]
+    return {"kind": "formula", "title": "RSA 계산 예제", "topic": "rsa",
+            "headings": [heading for heading, _, _ in rows],
+            "lines": [line for _, line, _ in rows], "latex_lines": [tex for _, _, tex in rows]}
 
 
 def check_numerical_curve(expression, variable, segments):
@@ -71,7 +155,8 @@ def geogebra_commands(spec):
     shape = spec["shape"]
     if shape == "circle":
         return ["O = (0, 0)", f"c = Circle(O, {measurements.get('반지름', '1')})"]
-    vertices = [(Rational(str(x)), Rational(str(y))) for x, y in GEOMETRY_POINTS[shape]]
+    model = geometry_points_for(spec) if spec.get("square") else GEOMETRY_POINTS[shape]
+    vertices = [(Rational(str(x)), Rational(str(y))) for x, y in model]
     names = ("가로", "세로") if shape == "rectangle" else ("밑변", "높이")
     if all(name in measurements for name in names):
         start_x, start_y = min(x for x, y in vertices), min(y for x, y in vertices)
