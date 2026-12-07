@@ -7,6 +7,7 @@ import re
 import unicodedata
 
 from shorts_math import GEOMETRY_POINTS, LATEX_BLOCK, geometry_points_for, latex_lines, latex_plain, math_visual
+from shorts_engine_tools import check_numerical_curve
 
 
 class MathVerificationError(ValueError):
@@ -191,7 +192,7 @@ def integral_value(expression):
         fail(f"정적분 값이 일치하지 않습니다. 계산값은 {computed}입니다.")
 
 
-def check_graph(spec):
+def check_graph(spec, engines=None):
     sp = math_package()
     expression = (spec.get("latex") or spec["formula"]).partition("=")[2]
     symbolic, exclusions = parse_exact(expression)
@@ -211,6 +212,12 @@ def check_graph(spec):
             if not expected.is_real or not math.isclose(float(expected), y_value, rel_tol=2e-8, abs_tol=2e-8):
                 fail(f"그래프의 좌표가 원래 식과 다릅니다: x = {sample}")
             previous = sample
+    try:
+        checked = check_numerical_curve(symbolic, x, spec["segments"])
+    except (ArithmeticError, TypeError, ValueError) as error:
+        fail(str(error) or "수치 엔진의 교차 검산을 완료할 수 없습니다.")
+    if engines is not None:
+        engines.update(checked)
     return symbolic, x
 
 
@@ -463,11 +470,11 @@ def check_line(line, context, state):
     return count
 
 
-def validate_visual(spec):
+def validate_visual(spec, engines=None):
     if not spec:
         return 0
     if spec["kind"] == "curve":
-        check_graph(spec)
+        check_graph(spec, engines)
         return 1
     if spec["kind"] == "geometry":
         shape = spec["shape"]
