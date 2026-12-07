@@ -1,0 +1,222 @@
+"""Reproducible statistical experiments and independently checked display data."""
+
+from fractions import Fraction
+import math
+import random
+import re
+from statistics import median
+
+
+def topic_for(text):
+    rules = (
+        ("clt", r"중심\s*극한\s*정리|표본\s*평균의\s*분포"),
+        ("lln", r"큰\s*수의\s*법칙|대수의\s*법칙|시행.*상대\s*도수"),
+        ("distribution", r"이항분포|베르누이\s*분포|정규분포|포아송\s*분포|지수분포|확률\s*분포"),
+        ("descriptive", r"기술\s*통계|통계\s*분석|평균.*중앙값|중앙값.*평균|분산.*표준편차"),
+        ("monte", r"몬테\s*카를로"),
+    )
+    return next((name for name, pattern in rules if re.search(pattern, text, re.I)), None)
+
+
+def samples(seed, count, distribution, p=0.5):
+    try:
+        import numpy as np
+    except ImportError:
+        rng = random.Random(seed)
+        draws = {"coin": lambda: int(rng.random() < p), "dice": lambda: rng.randint(1, 6),
+                 "exponential": lambda: rng.expovariate(1), "uniform": rng.random}
+        return [draws[distribution]() for _ in range(count)], "Python"
+    rng = np.random.default_rng(seed)
+    if distribution == "coin":
+        result = rng.binomial(1, p, count)
+    elif distribution == "dice":
+        result = rng.integers(1, 7, count)
+    elif distribution == "exponential":
+        result = rng.exponential(1, count)
+    else:
+        result = rng.random(count)
+    return result.tolist(), "NumPy"
+
+
+def histogram(values, lower, upper, bins):
+    width = (upper - lower) / bins
+    counts = [0] * bins
+    outside = 0
+    for value in values:
+        if not lower <= value <= upper:
+            outside += 1
+        else:
+            counts[min(bins - 1, int((value - lower) / width))] += 1
+    if sum(counts) + outside != len(values):
+        raise ArithmeticError("히스토그램 빈도가 표본 수와 일치하지 않습니다.")
+    return [(lower + (i + 0.5) * width, count / (len(values) * width))
+            for i, count in enumerate(counts)]
+
+
+def normal_density(x):
+    return math.exp(-x*x / 2) / math.sqrt(math.tau)
+
+
+def probability(text):
+    match = re.search(r"(?:앞면\s*확률|성공\s*확률|\bp)\s*(?:은|는|이|가|=)?\s*(0(?:\.\d+)?|1(?:\.0+)?)(?=\s|[,.)]|[가-힣]|$)", text)
+    return float(match[1]) if match else 0.5
+
+
+def parameter(text, name, default, *, positive=False):
+    match = re.search(rf"(?:{name})\s*(?:은|는|이|가|=)?\s*(-?\d+(?:\.\d+)?)", text)
+    value = float(match[1]) if match else default
+    return value if math.isfinite(value) and abs(value) <= 100 and (not positive or value >= 0.01) else default
+
+
+def running_experiment(text, monte=False):
+    dice = "주사위" in text and not monte
+    distribution = "uniform" if monte else "dice" if dice else "coin"
+    p = probability(text)
+    target = 1 / 3 if monte else 3.5 if dice else p
+    values, engine = samples(2026, 4000, distribution, p)
+    if monte:
+        ys, _ = samples(2027, len(values), "uniform")
+        values = [int(y <= x*x) for x, y in zip(values, ys)]
+        from sympy import Symbol, integrate, Rational
+        x = Symbol("x")
+        if integrate(x*x, (x, 0, 1)) != Rational(1, 3):
+            raise ArithmeticError("몬테카를로 면적 기준값을 검증하지 못했습니다.")
+    checkpoints = sorted(set([10, 20, 50, 100, 200, 500, 1000, 2000, 4000] +
+                             [round(10 * (400 ** (i / 110))) for i in range(111)]))
+    series = [(math.log10(n), math.fsum(values[:n]) / n) for n in checkpoints]
+    if any(not math.isclose(y, sum(values[:n]) / n, abs_tol=1e-12)
+           for n, (_, y) in zip(checkpoints, series)):
+        raise ArithmeticError("누적 평균 검산에 실패했습니다.")
+    label = "추정한 넓이" if monte else "누적 평균" if dice else "앞면의 상대도수"
+    stages = []
+    for n in (100, 1000, 4000):
+        estimate = math.fsum(values[:n]) / n
+        stages.append({"points": [point for count, point in zip(checkpoints, series) if count <= n],
+                       "counts": [count for count in checkpoints if count <= n], "metric": label,
+                       "caption": f"{n:,}회 · {label} {estimate:.3f}"})
+    model = ("예를 들어 단위 정사각형에 무작위 점을 찍고, y가 x의 제곱보다 작거나 같은 점의 비율로 넓이를 추정합니다."
+             if monte else "공정한 주사위를 굴려 눈의 누적 평균을 계산합니다." if dice else
+             f"앞면 확률이 {p:g}인 동전을 독립적으로 던지고 앞면의 상대도수를 계산합니다.")
+    limit = "시행 횟수가 많아질수록 평균은 이론값에 가까워집니다. 매 순간 오차가 줄어드는 것은 아닙니다."
+    narration = [model, f"시행을 천 번까지 늘려 봅니다. 점선은 이론값 {target:.3g}입니다.",
+                 "늘어난 시행 결과를 같은 그래프에 이어서 표시합니다. " + limit]
+    return {"view": "line", "x": [1, math.log10(4000)], "y": [1, 6] if dice else [0, 1],
+            "reference": target, "x_ticks": [[1, "10"], [2, "100"], [3, "1,000"]],
+            "axis_label": "시행 횟수 (로그 눈금)", "stages": stages, "engine": engine}, narration
+
+
+def clt_experiment():
+    stages, narration = [], []
+    for n in (1, 5, 30):
+        values, engine = samples(2026 + n, n * 2000, "exponential")
+        standardized = [(math.fsum(values[i:i+n]) / n - 1) * math.sqrt(n)
+                        for i in range(0, len(values), n)]
+        stages.append({"points": histogram(standardized, -4, 4, 32),
+                       "snapshots": [{"points": histogram(standardized[:count], -4, 4, 32),
+                                      "caption": f"표본 크기 {n} · 표본평균 {count:,}개"}
+                                     for count in (250, 750)],
+                       "caption": f"표본 크기 {n} · 표본평균 2,000개"})
+        narration.append(
+            f"평균과 표준편차가 모두 1인 지수분포에서 크기 {n}인 표본을 이천 번 뽑습니다. "
+            + ("표준화한 표본평균의 분포를 그립니다." if n == 1 else
+               "표본평균을 표준화하면 표본 크기가 커질수록 표준정규분포에 가까워집니다."))
+    curve = [(i / 20, normal_density(i / 20)) for i in range(-80, 81)]
+    return {"view": "bars", "x": [-4, 4], "y": [0, 1.2], "curve": curve,
+            "axis_label": "표준화한 표본평균", "stages": stages, "engine": engine}, narration
+
+
+def distribution_experiment(text):
+    p = probability(text)
+    if "정규분포" in text:
+        mu = parameter(text, "평균|μ", 0)
+        sigma = parameter(text, "표준편차|σ", 1, positive=True)
+        name = "표준정규분포" if mu == 0 and sigma == 1 else f"정규분포 (평균 {mu:g}, 표준편차 {sigma:g})"
+        xbounds, view = [mu-4*sigma, mu+4*sigma], "line"
+        points = [(mu+sigma*i/20, normal_density(i/20)/sigma) for i in range(-80, 81)]
+        checker = "norm"
+    elif "지수분포" in text:
+        rate = parameter(text, "발생률|비율 모수|λ", 1, positive=True)
+        name, xbounds, view = f"지수분포 (발생률 {rate:g})", [0, 6/rate], "line"
+        points = [(i/(20*rate), rate*math.exp(-i/20)) for i in range(121)]
+        checker = "expon"
+    elif "포아송" in text:
+        rate = parameter(text, "평균|발생률|λ", 3, positive=True)
+        upper = math.ceil(rate + 5*math.sqrt(rate))
+        name, xbounds, view = f"포아송분포 (평균 {rate:g})", [-0.5, upper+0.5], "bars"
+        points = [(i, math.exp(-rate+i*math.log(rate)-math.lgamma(i+1))) for i in range(upper+1)]
+        checker = "poisson"
+    else:
+        n = 1 if "베르누이" in text else 10
+        count = re.search(r"(?:\bn\s*=\s*|시행\s*횟수\s*(?:는|가)?\s*)(\d+)", text)
+        if count and n != 1:
+            n = min(40, max(1, int(count[1])))
+        name = f"이항분포 (n={n}, p={p:g})" if n != 1 else f"베르누이분포 (p={p:g})"
+        xbounds, view = [-0.5, n + 0.5], "bars"
+        points = [(i, math.comb(n, i) * p**i * (1-p)**(n-i)) for i in range(n+1)]
+        if not math.isclose(math.fsum(y for _, y in points), 1):
+            raise ArithmeticError("확률질량의 합이 1이 아닙니다.")
+        checker = "binom"
+    try:
+        from scipy import stats
+    except ImportError:
+        engine = "Python"
+    else:
+        if checker == "binom":
+            check = stats.binom(n, p).pmf
+        elif checker == "poisson":
+            check = stats.poisson(rate).pmf
+        elif checker == "norm":
+            check = stats.norm(mu, sigma).pdf
+        else:
+            check = stats.expon(scale=1/rate).pdf
+        expected = check([x for x, _ in points])
+        if not all(math.isclose(y, float(value), abs_tol=1e-12) for (_, y), value in zip(points, expected)):
+            raise ArithmeticError("SciPy와 확률분포 계산이 일치하지 않습니다.")
+        engine = "SciPy"
+    stages = [{"points": points, "caption": name}]
+    narration = [f"{name}의 예를 그립니다. " + ("선의 높이는 확률밀도입니다. 구간의 확률은 선 아래의 넓이입니다."
+                                                   if view == "line" else "각 막대의 높이가 그 값이 나올 확률입니다.")]
+    return {"view": view, "x": xbounds, "y": [0, max(y for _, y in points) * 1.16],
+            "axis_label": "확률변수의 값", "stages": stages, "engine": engine}, narration
+
+
+def descriptives(text):
+    match = re.search(r"(?:자료|데이터|표본)\s*(?:는|가|[:：=])?\s*\[?\s*(-?\d+(?:\.\d+)?(?:\s*[,，]\s*-?\d+(?:\.\d+)?)+)", text)
+    data = sorted(map(Fraction, re.split(r"\s*[,，]\s*", match[1]))) if match else list(map(Fraction, (2, 3, 4, 4, 5, 6, 18)))
+    if len(data) > 200 or any(abs(value) > 10**9 for value in data):
+        return None
+    average, center = sum(data) / len(data), median(data)
+    sample = bool(re.search(r"표본\s*분산|불편\s*추정", text))
+    denominator = len(data) - int(sample)
+    variance = sum((x-average)**2 for x in data) / denominator
+    if not math.isclose(float(variance), math.fsum((float(x)-float(average))**2 for x in data) / denominator):
+        raise ArithmeticError("분산 검산에 실패했습니다.")
+    points = [(i+1, float(value)) for i, value in enumerate(data)]
+    low, high = float(min(data)), float(max(data))
+    spread = max(high-low, 1)
+    stages = [{"points": points, "caption": f"평균 {float(average):.3g}", "reference": float(average)},
+              {"points": points, "caption": f"중앙값 {float(center):.3g}", "reference": float(center)},
+              {"points": points, "caption": f"표준편차 {math.sqrt(variance):.3g}"}]
+    narration = [f"{'입력한' if match else '설명용'} 자료의 합을 자료 수로 나누면 평균은 {float(average):.3g}입니다.",
+                 f"정렬한 자료의 가운데를 보면 중앙값은 {float(center):.3g}입니다.",
+                 (f"제곱 편차의 합을 {'표본 크기에서 1을 뺀 값' if sample else '자료의 개수'}으로 나눕니다. "
+                  f"{'표본분산' if sample else '모분산'}은 {float(variance):.3g}, 표준편차는 약 {math.sqrt(variance):.3g}입니다.")]
+    return {"view": "bars", "x": [0.4, len(data)+0.6], "y": [min(0, low-spread/10), max(0,high+spread/10)],
+            "axis_label": "작은 값부터 정렬한 자료", "stages": stages, "engine": "유리수 정확 계산"}, narration
+
+
+def statistics_plan(text):
+    topic = topic_for(text)
+    builders = {"clt": lambda: clt_experiment(), "lln": lambda: running_experiment(text),
+                "monte": lambda: running_experiment(text, monte=True),
+                "distribution": lambda: distribution_experiment(text), "descriptive": lambda: descriptives(text)}
+    if topic is None:
+        return None
+    built = builders[topic]()
+    if built is None:
+        return None
+    chart, narration = built
+    titles = {"clt": "중심극한정리", "lln": "큰 수의 법칙", "monte": "몬테카를로 넓이 추정",
+              "distribution": "확률분포", "descriptive": "자료의 중심과 산포"}
+    spec = {"kind": "statistics", "topic": topic, "title": titles[topic], **chart}
+    return "\n".join(narration), narration, [{**spec, "stage": i} for i in range(len(narration))]
