@@ -26,9 +26,9 @@ GRID = "#302F3B"
 def render_manim(spec, output, horizontal, duration, animate):
     import numpy as np
     from manim import (
-        Axes, Circle, Create, Dot, DOWN, FadeIn, Line, LaggedStart,
+        Axes, Circle, Create, DashedLine, Dot, DOWN, FadeIn, Line, LaggedStart, MathTex,
         LEFT, MovingCameraScene, Polygon, RIGHT, Rotate, SVGMobject, Text, Transform, UP, VGroup, VMobject,
-        FadeOut, register_font, smooth, tempconfig,
+        FadeOut, TransformMatchingTex, register_font, smooth, tempconfig,
     )
     font_directory = find_font_directory()
     family = FAMILY if font_directory else "Malgun Gothic"
@@ -40,7 +40,9 @@ def render_manim(spec, output, horizontal, duration, animate):
             self.add(header)
             kind = spec["kind"]
             t = min(0.78, duration * 0.24)
-            if kind == "curve":
+            if kind == "rearrangement":
+                self.show_rearrangement(canvas)
+            elif kind == "curve":
                 bound = spec["bound"]
                 axes = Axes(x_range=[-3, 3, 1], y_range=[-bound, bound, max(1, bound // 2)],
                             x_length=7.2 if horizontal else 3.45, y_length=2.25,
@@ -107,6 +109,94 @@ def render_manim(spec, output, horizontal, duration, animate):
             if remaining >= 1 / 24:
                 self.wait(remaining, frozen_frame=True)
 
+        def dimension(self, a, b, offset, value, width=1):
+            """Draw a parallel length guide with ends aligned to the exact vertices."""
+            start, end = a + offset, b + offset
+            normal = offset / np.linalg.norm(offset)
+            ticks = [Line(p - normal * 0.055, p + normal * 0.055, color=GUIDE, stroke_width=2)
+                     for p in (start, end)]
+            guide = DashedLine(start, end, dash_length=0.09, color=GUIDE, stroke_width=2.5)
+            label = self.label(value, 25, width).move_to((start + end) / 2 + normal * 0.21)
+            return VGroup(guide, *ticks, label)
+
+        def show_rearrangement(self, canvas):
+            import shutil
+
+            _, arrange_at, area_at, proof_at = spec["step_times"]
+            def point(x, y):
+                return np.array([(x - 0.5) * 2.45, (y - 0.5) * 2.45 + 0.77, 0])
+
+            corners = [point(x, y) for x, y in ((1, 0), (1, 1), (0, 1), (0, 0))]
+            inner = [point(x, y) for x, y in spec["points"]]
+            outer = Polygon(*corners, color=GUIDE, stroke_width=3)
+            middle = Polygon(*inner, color=ACCENT, fill_color=ACCENT, fill_opacity=0.28,
+                             stroke_width=4).set_z_index(1)
+            pieces = [Polygon(inner[i], corners[i], inner[(i + 1) % 4], color="#96CAF5",
+                              fill_color="#355D83", fill_opacity=0.9, stroke_width=3)
+                      for i in range(4)]
+            a, b, c = inner[0], corners[0], inner[1]
+            legs = VGroup(self.dimension(a, b, 0.20 * DOWN, spec["b"]),
+                          self.dimension(b, c, 0.20 * RIGHT, spec["a"]),
+                          self.dimension(a, c, 0.16 * (LEFT + UP), "c"))
+            length = self.dimension(corners[3], corners[0], 0.20 * DOWN, spec["side"])
+            shift = 1.04 * LEFT + 0.28 * UP
+            first = VGroup(pieces[0], legs).shift(shift)
+            self.show(first, min(0.55, arrange_at / 4))
+            self.hold_until(arrange_at)
+            beat = min(0.75, (area_at - arrange_at) / 3)
+            if animate and beat >= 0.08:
+                self.play(first.animate.shift(-shift), FadeIn(outer), run_time=beat, rate_func=smooth)
+                self.play(FadeOut(legs), LaggedStart(*[Create(p) for p in pieces[1:]], lag_ratio=0.25),
+                          FadeIn(length), run_time=beat)
+                self.play(Create(middle), run_time=beat)
+            else:
+                first.shift(-shift)
+                self.add(outer, *pieces[1:], length, middle)
+            self.remove(first, legs)
+            first.remove(legs)
+            self.add(pieces[0])
+            self.hold_until(area_at)
+            area = self.math_label(f'{spec["outer_area"]} − {spec["triangles_area"]} = {spec["area"]}',
+                                   39, min(3.45, canvas - 0.25), ACCENT).move_to(1.19 * DOWN)
+            self.show(area, min(0.55, (proof_at - area_at) / 3))
+            self.hold_until(proof_at)
+            diagram = VGroup(outer, *pieces, length, middle)
+            available = duration - proof_at
+            if animate and available > 0.42:
+                self.play(diagram.animate.scale(0.64).move_to(0.91 * UP), run_time=min(0.7, available / 5),
+                          rate_func=smooth)
+            else:
+                diagram.scale(0.64).move_to(0.91 * UP)
+
+            matching = bool(shutil.which("latex") and shutil.which("dvisvgm"))
+            stages = [
+                (r"(a+b)^2=2ab+c^2", "(a+b)² = 2ab + c²"),
+                (r"a^2+2ab+b^2=2ab+c^2", "a² + 2ab + b² = 2ab + c²"),
+                (r"a^2+b^2=c^2", "a² + b² = c²"),
+            ]
+            for i, (tex, display) in enumerate(stages):
+                self.hold_until(proof_at + available * (0, 0.30, 0.55)[i])
+                if matching:
+                    try:
+                        target = MathTex(tex, substrings_to_isolate=["a^2", "b^2", "2ab", "c^2", "="],
+                                         font_size=45, color=ACCENT)
+                    except (OSError, ValueError):
+                        matching = False
+                if not matching:
+                    target = self.math_label(display, 43, min(3.45, canvas - 0.25), ACCENT, tex)
+                if target.width > canvas - 0.25:
+                    target.scale_to_fit_width(canvas - 0.25)
+                target.move_to(area)
+                if animate and available > 0.42:
+                    action = TransformMatchingTex(area, target) if matching and i else Transform(area, target)
+                    self.play(action, run_time=min(0.48, available / 8), rate_func=smooth)
+                    if matching:
+                        self.remove(area)
+                        self.add(target)
+                        area = target
+                else:
+                    area.become(target)
+
         def show_steps(self, canvas):
             lines = spec["lines"]
             starts = spec.get("step_times", [i * duration / len(lines) for i in range(len(lines))])
@@ -170,7 +260,8 @@ def render_manim(spec, output, horizontal, duration, animate):
             try:
                 with tempfile.TemporaryDirectory(prefix="formula-", dir=output.parent) as directory:
                     file = Path(directory) / "formula.svg"
-                    with rc_context({"text.usetex": False, "svg.fonttype": "path", "mathtext.fontset": "stix"}):
+                    with rc_context({"text.usetex": False, "svg.fonttype": "path", "mathtext.fontset": "stix",
+                                     "savefig.transparent": True}):
                         math_to_image(f"${expression}$", file, prop=FontProperties(size=32, math_fontfamily="stix"),
                                       format="svg", color=color)
                     viewbox = ElementTree.parse(file).getroot().get("viewBox", "0 0 32 32")
@@ -189,39 +280,45 @@ def render_manim(spec, output, horizontal, duration, animate):
             measures = spec.get("measurements", {})
             if shape == "circle":
                 outline = Circle(radius=size, color=ACCENT, stroke_width=6).shift(placement)
-                radius = Line(placement, placement + size * RIGHT, color=GUIDE, stroke_width=4)
+                radius = DashedLine(placement, placement + size * RIGHT, color=GUIDE, stroke_width=3)
                 label = self.label(measures.get("반지름", "r"), 28, 0.7).next_to(radius, UP, buff=0.09)
                 return outline, VGroup(radius, label, Dot(placement, radius=0.045, color=FOREGROUND))
             if shape == "rectangle":
                 points = [np.array([x, y, 0]) * size + placement for x, y in geometry_points_for(spec)]
                 outline = Polygon(*points, color=ACCENT, stroke_width=6)
-                return outline, VGroup(self.label(measures.get("가로", "w"), 26, 0.7).next_to(outline, DOWN, buff=0.08),
-                                       self.label(measures.get("세로", "h"), 26, 0.7).next_to(outline, LEFT, buff=0.10))
+                bottom = sorted(points, key=lambda p: p[1])[:2]
+                left = sorted(points, key=lambda p: p[0])[:2]
+                return outline, VGroup(self.dimension(*bottom, 0.20 * DOWN, measures.get("가로", "w")),
+                                       self.dimension(*left, 0.20 * LEFT, measures.get("세로", "h")))
             a, b, c = [np.array([x, y, 0]) * size + placement for x, y in geometry_points_for(spec)]
             outline = Polygon(a, b, c, color=ACCENT, stroke_width=6)
-            bottom = self.label(measures.get("밑변", spec["labels"][0]), 22, 0.6).move_to((a + b) / 2 - 0.24 * UP)
+            bottom = self.dimension(a, b, 0.20 * DOWN, measures.get("밑변", spec["labels"][0]))
             if shape == "right":
                 corner = VGroup(Line(a + 0.22 * UP, a + 0.22 * (UP + RIGHT), color=GUIDE),
                                 Line(a + 0.22 * RIGHT, a + 0.22 * (UP + RIGHT), color=GUIDE))
-                marks = VGroup(bottom, corner, self.label(measures.get("높이", "b"), 23, 0.6).move_to((a + c) / 2 - 0.25 * RIGHT),
-                               self.label(measures.get("빗변", "c"), 23, 0.6).move_to((b + c) / 2 + 0.20 * RIGHT + 0.12 * UP))
+                marks = VGroup(bottom, corner, self.dimension(a, c, 0.20 * LEFT, measures.get("높이", "b")),
+                               self.dimension(b, c, 0.16 * (RIGHT + UP), measures.get("빗변", "c")))
             else:
                 end = np.array([c[0], a[1], 0])
-                altitude = Line(c, end, color=GUIDE, stroke_width=3)
+                altitude = DashedLine(c, end, color=GUIDE, stroke_width=3)
                 marks = VGroup(bottom, altitude, self.label(measures.get("높이", "h"), 23, 0.6).move_to((c + end) / 2 + 0.2 * RIGHT))
             return outline, marks
 
     width, height = (1280, 720) if horizontal else (720, 1280)
     with tempfile.TemporaryDirectory(prefix="manim-", dir=output.parent) as scratch:
         options = {"renderer": "cairo", "quality": "medium_quality", "format": "mp4",
-                   "pixel_width": width, "pixel_height": height, "frame_rate": 24,
+                   "pixel_width": width, "pixel_height": height, "frame_rate": 30 if spec.get("continuous") else 24,
                    "frame_height": 8, "frame_width": 8 * width / height,
                    "background_color": BACKGROUND, "media_dir": scratch, "output_file": str(output),
                    "disable_caching": True, "verbosity": "ERROR", "progress_bar": "none"}
         with ExitStack() as context:
             if font_directory:
                 for name in FONT_NAMES:
-                    context.enter_context(register_font(str(font_directory / name)))
+                    try:
+                        context.enter_context(register_font(str(font_directory / name)))
+                    except (AssertionError, OSError):
+                        family = "Malgun Gothic"
+                        break
             context.enter_context(tempconfig(options))
             MathScene().render()
 
