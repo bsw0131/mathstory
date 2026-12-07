@@ -16,6 +16,65 @@ FUNCTIONS = {"sin": math.sin, "cos": math.cos, "tan": math.tan, "sqrt": math.sqr
              "log": math.log10, "ln": math.log, "exp": math.exp, "abs": abs}
 OPERATORS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
              ast.Div: operator.truediv, ast.Pow: operator.pow}
+LATEX_BLOCK = re.compile(
+    r"(?<!\\)\$\$(?P<display>.*?)\$\$|(?<!\\)\$(?P<inline>[^$\n]+?)\$"
+    r"|\\\[(?P<bracket>.*?)\\\]|\\\((?P<paren>.*?)\\\)", re.DOTALL)
+
+
+def latex_lines(text):
+    values = [next(value for value in match.groups() if value is not None)
+              for match in LATEX_BLOCK.finditer(text)]
+    if not values and not re.search(r"[가-힣]", text) and re.search(r"\\(?:frac|dfrac|sqrt|sum|int|lim|begin|alpha|theta)\b", text):
+        values = [text]
+    lines = []
+    for value in values:
+        if re.search(r"[가-힣]", value):
+            continue
+        value = re.sub(r"\\(?:begin|end)\{(?:aligned|align\*?|gathered|split)\}", "", value)
+        for row in re.split(r"\\\\", value):
+            row = re.sub(r"\\(?:displaystyle|textstyle)\b", "", row)
+            row = " ".join(row.replace("&", "").replace(r"\dfrac", r"\frac").replace(r"\tfrac", r"\frac").split())
+            if 0 < len(row) <= 400:
+                lines.append(row)
+    return lines[:12]
+
+
+def latex_plain(expression, *, numeric=False):
+    result = expression
+    for _ in range(8):
+        changed = re.sub(r"\\(?:[dt]?frac)\s*\{([^{}]*)\}\s*\{([^{}]*)\}",
+                         lambda m: f"({m[1]})/({m[2]})" if numeric else f"{m[1]} / {m[2]}", result)
+        changed = re.sub(r"\\sqrt\s*\{([^{}]*)\}", (r"sqrt(\1)" if numeric else r"√(\1)"), changed)
+        if changed == result:
+            break
+        result = changed
+    replacements = {"cdot": "*", "times": "*", "div": "/", "pi": "π", "left": "", "right": "",
+                    "sin": "sin", "cos": "cos", "tan": "tan", "ln": "ln", "log": "log",
+                    "leq": "≤", "geq": "≥", "neq": "≠", "to": "→", "infty": "∞",
+                    "theta": "θ", "alpha": "α", "beta": "β", "sum": "∑", "int": "∫", "in": "∈",
+                    "pm": "±", "mp": "∓", "quad": " ", "qquad": " ",
+                    "mathbb": "", "mathrm": "", "mathbf": "", "text": ""}
+    result = re.sub(r"\\([A-Za-z]+)", lambda m: replacements.get(m[1], m[1]), result)
+    result = re.sub(r"\\[,;!: ]", " ", result)
+    if numeric:
+        return result.replace("{", "(").replace("}", ")")
+    result = re.sub(r"\^\{?([0-9]+)\}?", lambda m: m[1].translate(str.maketrans("0123456789", "⁰¹²³⁴⁵⁶⁷⁸⁹")), result)
+    result = re.sub(r"_\{?([0-9]+)\}?", lambda m: m[1].translate(str.maketrans("0123456789", "₀₁₂₃₄₅₆₇₈₉")), result)
+    return result.replace("{", "").replace("}", "").replace("*", "×").strip()
+
+
+def latex_caption(text):
+    return LATEX_BLOCK.sub(lambda match: " ".join(latex_plain(line) for line in latex_lines(match[0]))
+                           or match[0], text)
+
+
+def mathtext_formula(value):
+    superscripts = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹", "0123456789")
+    value = re.sub(r"[⁰¹²³⁴⁵⁶⁷⁸⁹]+", lambda m: "^{" + m[0].translate(superscripts) + "}", value)
+    for symbol, command in {"×": r"\times ", "÷": r"\div ", "−": "-", "π": r"\pi ",
+                            "≤": r"\leq ", "≥": r"\geq "}.items():
+        value = value.replace(symbol, command)
+    return value
 
 
 def function(expression):
@@ -93,6 +152,16 @@ def math_visual(text):
     text = " ".join(text.split())
     if not text:
         return None
+    explicit = latex_lines(text)
+    if explicit:
+        if len(explicit) == 1:
+            graph_tex = re.match(r"(?:y|f\s*\(x\))\s*=\s*(.+)", explicit[0])
+            if graph_tex:
+                segments = curve_segments(latex_plain(graph_tex[1], numeric=True))
+                if segments:
+                    return curve_visual(latex_plain(explicit[0]), segments, explicit[0])
+        return {"kind": "formula", "title": "수식" if len(explicit) == 1 else "수식의 전개",
+                "lines": [latex_plain(line) for line in explicit], "latex_lines": explicit}
     if re.search(r"가정|전제|왜냐하면", text) and re.search(r"따라서|그러므로|결론", text):
         content = re.sub(r"^(?:먼저\s*[,，]?\s*)?가정합니다[.!?。]\s*", "", text)
         steps = [s.strip(" .!?。") for s in re.split(r"(?<=[.!?。])\s+|(?=따라서|그러므로|결론적으로)", content)]
@@ -104,10 +173,7 @@ def math_visual(text):
         expression = graph[1].strip().rstrip(".")
         segments = curve_segments(expression)
         if segments:
-            largest = max(abs(y) for points in segments for _, y in points)
-            bound = next((value for value in (1, 2, 4, 6, 8, 12) if value >= largest), 12)
-            return {"kind": "curve", "title": "함수의 그래프", "formula": "y = " + expression,
-                    "segments": segments, "bound": bound}
+            return curve_visual("y = " + expression, segments, mathtext_formula("y = " + expression))
     if re.search(r"피타고라스|직각\s*삼각형", text):
         return {"kind": "geometry", "title": "직각삼각형의 세 변", "shape": "right",
                 "formula": "a² + b² = c²" if re.search(r"피타고라스|제곱|빗변", text) else "",
@@ -140,6 +206,13 @@ def math_visual(text):
     if definition:
         return {"kind": "definition", "title": definition[1].strip() + "란?", "lines": [definition[2].strip()]}
     return None
+
+
+def curve_visual(display, segments, latex):
+    largest = max(abs(y) for points in segments for _, y in points)
+    bound = next((value for value in (1, 2, 4, 6, 8, 12) if value >= largest), 12)
+    return {"kind": "curve", "title": "함수의 그래프", "formula": display, "latex": latex,
+            "segments": segments, "bound": bound}
 
 
 def group_beats(lines, count):
