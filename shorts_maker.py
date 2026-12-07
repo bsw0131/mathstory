@@ -747,6 +747,13 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
                 triangle = [inner[i], corners[i], inner[(i + 1) % 4]]
                 draw(polygon(triangle), ("93643C", "986C41", "855A38", "A77948")[i],
                      start=i * window // 3)
+                if stage == 2:
+                    x, y = (round(sum(coords) / 3) for coords in zip(*triangle))
+                    short_leg = min(abs(corners[i][0] - inner[i][0]) + abs(corners[i][1] - inner[i][1]),
+                                    abs(corners[i][0] - triangle[2][0]) + abs(corners[i][1] - triangle[2][1]))
+                    if short_leg >= 80:
+                        text(y, min(46, short_leg // max(3, len(lines["triangle_area"]))), lines["triangle_area"],
+                             x=x, start=window)
             if stage:
                 draw(polygon(inner), WARM_ORANGE, start=window)
                 text(880, 75, f'{lines["area"]}' if stage == 2 else "c²", color="20170D", start=window)
@@ -761,10 +768,11 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
                        f'{lines["outer_area"]} − {lines["triangles_area"]} = {lines["area"]}')
             text(1210, 78, formula, start=window)
         else:
-            text(760, 78, "(a + b)² = 2ab + c²")
-            text(900, 78, "a² + 2ab + b² = 2ab + c²", start=frames // 4)
-            text(1060, 105, "a² + b² = c²", color=WARM_ORANGE, start=frames // 2)
-            trace([(314, 1130), (522, 1126), (730, 1130)], frames // 2, 22)
+            equations = lines["equations"]
+            for i, row in enumerate(equations):
+                start, end = i * frames // len(equations), (i + 1) * frames // len(equations)
+                text(745, 45, row["heading"], color=MUTED_LABEL, start=start, end=end)
+                text(905, 91, row["display"], color=WARM_ORANGE, start=start, end=end)
     elif variant == "riemann":
         draw(rectangle(300, 770, 745, 773), "C4BCA5", start=after_title)
         draw(rectangle(399, 642, 402, 904), "C4BCA5", start=after_title)
