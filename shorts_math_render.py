@@ -44,6 +44,8 @@ def render_manim(spec, output, horizontal, duration, animate):
                 self.show_rearrangement(canvas)
             elif kind == "parallelogram":
                 self.show_parallelogram(canvas)
+            elif kind == "statistics":
+                self.show_statistics(canvas)
             elif kind == "curve":
                 bound = spec["bound"]
                 axes = Axes(x_range=[-3, 3, 1], y_range=[-bound, bound, max(1, bound // 2)],
@@ -112,6 +114,53 @@ def render_manim(spec, output, horizontal, duration, animate):
             remaining = time - self.renderer.time
             if remaining >= 1 / 24:
                 self.wait(remaining, frozen_frame=True)
+
+        def show_statistics(self, canvas):
+            xmin, xmax = spec["x"]
+            ymin, ymax = spec["y"]
+            axes = Axes(x_range=[xmin, xmax, (xmax-xmin)/4], y_range=[ymin, ymax, (ymax-ymin)/4],
+                        x_length=canvas*0.77, y_length=2.45,
+                        axis_config={"color": GUIDE, "stroke_width": 2, "include_tip": False}).shift(0.23 * UP)
+            self.add(axes, self.label(spec["axis_label"], 22, canvas, GUIDE).move_to(1.25 * DOWN))
+            for value, label in spec.get("x_ticks", [[xmin, f"{xmin:g}"], [xmax, f"{xmax:g}"]]):
+                self.add(self.label(label, 18, 1, GUIDE).next_to(axes.c2p(value, ymin), DOWN, buff=0.08))
+            for i in range(5):
+                value = ymin + i*(ymax-ymin)/4
+                self.add(self.label(f"{value:.2g}", 15, 0.48, GUIDE).next_to(axes.c2p(xmin, value), LEFT, buff=0.06))
+            if spec.get("curve"):
+                curve = VMobject(stroke_color=FOREGROUND, stroke_width=3)
+                curve.set_points_as_corners([axes.c2p(x, y) for x, y in spec["curve"]])
+                self.add(curve)
+            old = None
+            previous = 0
+            times = spec["step_times"]
+            for index, (stage, start, end) in enumerate(zip(spec["stages"], times, [*times[1:], duration])):
+                self.hold_until(start)
+                if old is not None:
+                    self.remove(*old)
+                reference = stage.get("reference", spec.get("reference"))
+                guide = DashedLine(axes.c2p(xmin, reference), axes.c2p(xmax, reference), color=GUIDE) if reference is not None else VGroup()
+                label = self.label(stage["caption"], 27, canvas - 0.18, ACCENT).move_to(1.72 * DOWN)
+                self.add(guide, label)
+                if spec["view"] == "bars":
+                    base = max(ymin, min(0, ymax))
+                    bars = VGroup(*(Line(axes.c2p(x, base), axes.c2p(x, y), stroke_width=12,
+                                         color="#78B7F0") for x, y in stage["points"]))
+                    self.show(bars, min(0.35, (end-start)/4))
+                    old = (bars, guide, label)
+                else:
+                    points = stage["points"]
+                    prefix = VMobject(stroke_color=ACCENT, stroke_width=4)
+                    prefix.set_points_as_corners([axes.c2p(x, y) for x, y in points[:max(2, previous)]])
+                    suffix = VMobject(stroke_color=ACCENT, stroke_width=4)
+                    suffix.set_points_as_corners([axes.c2p(x, y) for x, y in points[max(1, previous)-1:]])
+                    self.add(prefix)
+                    if animate and end-start > 0.25:
+                        self.play(Create(suffix), run_time=(end-start)*0.50)
+                    else:
+                        self.add(suffix)
+                    previous = len(points)
+                    old = (prefix, suffix, guide, label)
 
         def dimension(self, a, b, offset, value, width=1):
             """Draw a parallel length guide with ends aligned to the exact vertices."""
@@ -457,6 +506,10 @@ def render_matplotlib(spec, output, horizontal, duration, animate):
     from matplotlib.font_manager import FontProperties
     from matplotlib.mathtext import MathTextParser
 
+    if spec["kind"] == "statistics":
+        render_statistics_plot(spec, output, horizontal, duration, animate)
+        return
+
     width, height = (960, 540) if horizontal else (540, 960)
     fig = plt.figure(figsize=(width / 100, height / 100), dpi=100, facecolor=BACKGROUND)
     font_directory = find_font_directory()
@@ -533,6 +586,86 @@ def render_matplotlib(spec, output, horizontal, duration, animate):
                 writer.grab_frame()
     finally:
         plt.close(fig)
+
+
+def render_statistics_plot(spec, output, horizontal, duration, animate):
+    from bisect import bisect_right
+    from matplotlib import pyplot as plt, rc_context
+    from matplotlib.animation import FFMpegWriter
+    from matplotlib.font_manager import FontProperties
+    import shutil
+
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        import imageio_ffmpeg
+        ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+    figure = plt.figure(figsize=(9.6, 5.4) if horizontal else (5.4, 9.6), dpi=100, facecolor=BACKGROUND)
+    axes = figure.add_axes([0.16, 0.37, 0.72, 0.35], facecolor=BACKGROUND)
+    axes.set(xlim=spec["x"], ylim=spec["y"])
+    axes.grid(color=GRID, alpha=0.7)
+    axes.tick_params(colors=GUIDE, labelsize=10)
+    for edge in axes.spines.values():
+        edge.set_color(GUIDE)
+    fonts = find_font_directory()
+    font = FontProperties(fname=str(fonts / FONT_NAMES[0])) if fonts else FontProperties(family="Malgun Gothic")
+    axes.set_xlabel(spec["axis_label"], color=FOREGROUND, fontproperties=font, labelpad=8)
+    if spec.get("x_ticks"):
+        axes.set_xticks([x for x, _ in spec["x_ticks"]], [name for _, name in spec["x_ticks"]])
+    if spec.get("curve"):
+        axes.plot(*zip(*spec["curve"]), color=FOREGROUND, linewidth=1.4, zorder=5, label="표준정규분포")
+        axes.legend(loc="upper right", prop=font, labelcolor=FOREGROUND, facecolor=BACKGROUND,
+                    edgecolor=GRID, fontsize=10)
+    if spec.get("title"):
+        figure.text(0.5, 0.76, spec["title"], ha="center", color=FOREGROUND, fontsize=17, fontproperties=font)
+    label = figure.text(0.5, 0.29, "", ha="center", color=ACCENT, fontsize=15, fontproperties=font)
+    trace, = axes.plot([], [], color=ACCENT, linewidth=2.6)
+    reference = axes.axhline(0, color=GUIDE, linestyle="--", linewidth=1)
+    stages = spec["stages"]
+    starts = spec["step_times"]
+    ends = [*starts[1:], duration]
+    bars = []
+    changed = -1
+    last_snapshot = None
+    fps = 12
+    writer = FFMpegWriter(fps=fps, codec="libx264", extra_args=["-preset", "veryfast", "-pix_fmt", "yuv420p"])
+    try:
+        with rc_context({"animation.ffmpeg_path": ffmpeg}), writer.saving(figure, str(output), 100):
+            for frame in range(math.ceil(duration*fps)):
+                now = frame/fps
+                i = max(0, bisect_right(starts, now)-1)
+                stage = stages[i]
+                phase = min(1, max(0, (now-starts[i]) / max(0.01, (ends[i]-starts[i])*0.55))) if animate else 1
+                if i != changed:
+                    label.set_text(stage["caption"])
+                    guide = stage.get("reference", spec.get("reference"))
+                    reference.set_visible(guide is not None)
+                    if guide is not None:
+                        reference.set_ydata([guide, guide])
+                    changed = i
+                if spec["view"] == "bars":
+                    snapshots = [*stage.get("snapshots", []), stage]
+                    snapshot = snapshots[min(len(snapshots)-1, int(phase*len(snapshots)))]
+                    if snapshot is not last_snapshot:
+                        points = snapshot["points"]
+                        label.set_text(snapshot["caption"])
+                        if not bars:
+                            width = (spec["x"][1]-spec["x"][0]) / len(points) * 0.82
+                            bars = axes.bar([x for x, _ in points], [y for _, y in points],
+                                            width=width, color="#599ED7", alpha=0.88)
+                        else:
+                            for bar, (_, value) in zip(bars, points):
+                                bar.set_height(value)
+                        last_snapshot = snapshot
+                if spec["view"] == "line":
+                    points = stage["points"]
+                    previous = len(stages[i-1]["points"]) if i else 0
+                    count = max(2, previous+math.ceil((len(points)-previous)*phase))
+                    trace.set_data(*zip(*points[:count]))
+                    if stage.get("counts"):
+                        label.set_text(f'{stage["counts"][count-1]:,}회 · {stage["metric"]} {points[count-1][1]:.3f}')
+                writer.grab_frame()
+    finally:
+        plt.close(figure)
 
 
 def render_plotly(spec, output, horizontal, duration, animate):
