@@ -2,6 +2,7 @@
 
 from fractions import Fraction
 import math
+import random
 import re
 
 from shorts_math import geometry_marks, math_visual
@@ -170,8 +171,55 @@ def repair_line(line, previous):
     return None
 
 
+def monte_carlo_points(count, seed):
+    """Sample the square uniformly, using an exact integer test for the circle."""
+    rng = random.Random(seed)
+    radius = 1 << 26
+    points = []
+    for _ in range(count):
+        x, y = (rng.randrange(-radius, radius) for _ in range(2))
+        points.append((x / radius, y / radius, x*x + y*y <= radius*radius))
+    return points
+
+
+def monte_carlo_plan(script):
+    if not (re.search(r"원주율|파이|π", script)
+            and re.search(r"몬테\s*카를로|(?:무작위|랜덤).*점|점을.*(?:무작위|랜덤)", script)
+            and re.search(r"정사각형|원의?\s*넓이|원\s*안", script)):
+        return None
+    requested = sorted({int(value.replace(",", "")) for value in
+                        re.findall(r"(?<!\d)(\d{1,3}(?:,\d{3})+|\d{2,5})\s*(?=개|,\s+)", script)
+                        if 10 <= int(value.replace(",", "")) <= 10_000})
+    counts = (requested or [100, 1000, 10000])[:6]
+    seed = 42
+    points = monte_carlo_points(counts[-1], seed)
+    passages = [
+        "한 변의 길이가 2인 정사각형 안에 반지름이 1인 원을 그립니다. 정사각형의 넓이는 4이고 원의 넓이는 파이입니다.",
+        "정사각형 안에서 점을 균일하게 뽑으면, 점이 원 안에 들어갈 확률은 두 넓이의 비인 파이 나누기 4입니다.",
+    ]
+    title = "점으로 구하는 원주율"
+    spec = {"kind": "monte-carlo-pi", "title": title, "seed": seed}
+    specs = [{**spec, "stage": 0}, {**spec, "stage": 1}]
+    previous = 0
+    for i, count in enumerate(counts):
+        inside = sum(point[2] for point in points[:count])
+        estimate = float(Fraction(4 * inside, count))
+        passage = (f"점을 {count:,}개 찍었더니 원 안에 {inside:,}개가 들어갔습니다. "
+                   f"이 비율에 4를 곱하면 약 {estimate:.4f}입니다.")
+        if i == len(counts) - 1:
+            passage += " 점을 더 많이 찍으면 일반적으로 추정이 안정되지만 매번 더 가까워지는 것은 아닙니다."
+        passages.append(passage)
+        specs.append({**spec, "stage": 2, "previous": previous, "count": count})
+        previous = count
+    return "\n".join(passages), passages, specs
+
+
 def repair_script(script):
     """Return verified text, audit notes, and an optional preverified dissection."""
+    simulation = monte_carlo_plan(script)
+    if simulation:
+        text, passages, specs = simulation
+        return text, ["몬테카를로 · 균일 표본과 원 내부 점의 실제 집계로 장면을 구성했습니다."], (passages, specs)
     try:
         validate_text(script)
         return script, [], None
@@ -203,10 +251,9 @@ def repair_script(script):
                     lines[i] = replacement
                     notes.append(f"{i + 1}번째 줄 · 자동 계산: {original[i]} → {replacement}")
                 else:
-                    lines[i] = "이 부분은 추가 조건이 필요합니다."
+                    lines[i] = ""
                     notes.append(f"{i + 1}번째 줄 · 확인할 수 없는 주장 생략: {original[i]}")
                 changed.add(i)
         else:
-            return text, notes, None
-    return ("이 설명은 자동으로 확인할 수 있는 조건이 부족합니다.",
-            notes + ["자동 확인 범위를 벗어난 수학 주장은 영상에서 제외했습니다."], None)
+            return text.strip(), notes, None
+    return "", notes + ["자동 확인 범위를 벗어난 수학 주장은 영상에서 제외했습니다."], None
