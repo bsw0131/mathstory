@@ -934,8 +934,8 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
             if end <= start:
                 continue
             color = WARM_ORANGE if index == len(lines) - 1 else PAPER_WHITE
-            label = step_headings[index] if index < len(step_headings) else f"{index + 1} / {len(lines)}"
-            text(691, 40, label, color=MUTED_LABEL, start=start, end=end)
+            if index < len(step_headings) and step_headings[index]:
+                text(691, 40, step_headings[index], color=MUTED_LABEL, start=start, end=end)
             if variant == "formula-steps":
                 text(855, 132, line, color=color, start=start, end=end,
                      fade_out=120 if index < len(lines) - 1 else 0, settle=index == len(lines) - 1)
