@@ -1,0 +1,187 @@
+"""Recover a verified script without rendering unsupported mathematical claims."""
+
+from fractions import Fraction
+import math
+import re
+
+from shorts_math import math_visual
+from shorts_verify import (
+    ARITHMETIC, EQUATION, SIGNS, MathVerificationError, equation_solution,
+    math_package, parse_exact, validate_text,
+)
+
+
+def rearrangement(a, b):
+    """Prove the four-corner dissection using exact rational coordinates."""
+    a, b = Fraction(a), Fraction(b)
+    if not (0 < a <= 10_000 and 0 < b <= 10_000):
+        raise ValueError("직각변의 길이가 지원 범위를 벗어납니다.")
+    side = a + b
+    inner = ((a, Fraction(0)), (side, a), (b, side), (Fraction(0), b))
+    vectors = [(q[0] - p[0], q[1] - p[1]) for p, q in zip(inner, (*inner[1:], inner[0]))]
+    c2 = a * a + b * b
+    if any(x * x + y * y != c2 for x, y in vectors):
+        raise ValueError("중앙 사각형의 네 변을 검증하지 못했습니다.")
+    if any(x * u + y * v for (x, y), (u, v) in zip(vectors, (*vectors[1:], vectors[0]))):
+        raise ValueError("중앙 사각형의 직각을 검증하지 못했습니다.")
+    area = sum(p[0] * q[1] - q[0] * p[1] for p, q in zip(inner, (*inner[1:], inner[0]))) / 2
+    if area != c2 or side * side != area + 4 * a * b / 2:
+        raise ValueError("넓이 분할을 검증하지 못했습니다.")
+    sp = math_package()
+    x, y = sp.symbols("a b", real=True)
+    if sp.expand((x + y) ** 2 - 2 * x * y - x ** 2 - y ** 2) != 0:
+        raise ValueError("일반식의 전개를 검증하지 못했습니다.")
+    return side, inner, c2
+
+
+def pythagorean_repair(script):
+    if "피타고라스" not in script or not re.search(r"증명|배치|넓이", script):
+        return None
+    sides = re.search(r"(?:두\s*)?직각변[^.!?\n]{0,22}?(-?\d+(?:\.\d+)?)(?:과|와)\s*(-?\d+(?:\.\d+)?)", script)
+    a, b = (map(Fraction, sides.groups()) if sides else (Fraction(3), Fraction(4)))
+    if min(a, b) <= 0 or max(a, b) > 10_000:
+        a, b = Fraction(3), Fraction(4)
+    side, inner, c2 = rearrangement(a, b)
+    # The numbers below all come from the same exact construction.
+    half = a * b / 2
+    total = 4 * half
+    large = side * side
+    root_n, root_d = math.isqrt(c2.numerator), math.isqrt(c2.denominator)
+    c = str(Fraction(root_n, root_d)) if root_n ** 2 == c2.numerator and root_d ** 2 == c2.denominator else f"√({c2})"
+    passages = [
+        f"두 직각변의 길이가 {a}와 {b}인 직각삼각형을 하나 준비합니다. 빗변의 길이를 c라고 두겠습니다.",
+        f"한 변이 {side}인 정사각형의 네 모서리에 같은 직각삼각형을 놓습니다. "
+        "가운데 남은 사각형은 네 변이 모두 빗변과 같고 네 각이 직각이어서 정사각형입니다.",
+        f"큰 정사각형의 넓이는 {large}, 네 삼각형의 넓이 합은 {total}입니다. "
+        f"따라서 가운데 정사각형의 넓이는 {large}에서 {total}을 뺀 {c2}입니다.",
+        f"이 예에서 빗변은 {c}입니다. 일반적으로 큰 정사각형의 넓이에서 네 삼각형의 넓이를 빼면 "
+        "a의 제곱과 b의 제곱의 합이 남습니다. 이는 빗변 c의 제곱과 같습니다.",
+    ]
+    spec = {"kind": "rearrangement", "title": "피타고라스 정리의 넓이 증명",
+            "a": str(a), "b": str(b), "side": str(side), "c": c, "area": str(c2),
+            "outer_area": str(large), "triangles_area": str(total),
+            "points": [[float(x / side), float(y / side)] for x, y in inner]}
+    return "\n".join(passages), passages, [{**spec, "stage": i} for i in range(len(passages))]
+
+
+def exact_display(value):
+    return str(math_package().simplify(value))
+
+
+def repair_line(line, previous):
+    sp = math_package()
+    area = re.fullmatch(
+        r"(.*?삼각형의 넓이는\s*)(\d+(?:\.\d+)?)\s*곱하기\s*(\d+(?:\.\d+)?)"
+        r"\s*나누기\s*2\s*,?\s*(?:즉\s*)?-?\d+(?:\.\d+)?\s*입니다\.?",
+        line.strip(),
+    )
+    if area:
+        _, base, height = area.groups()
+        result = Fraction(base) * Fraction(height) / 2
+        return f"{base} × {height} ÷ 2 = {result}"
+
+    def arithmetic(match):
+        left, right, relation, _ = match.groups()
+        try:
+            value, _ = parse_exact(f"{left}{SIGNS[relation[0]]}({right})")
+            return f"${left} {SIGNS[relation[0]]} ({right}) = {exact_display(value)}$"
+        except MathVerificationError:
+            return match[0]
+
+    fixed = ARITHMETIC.sub(arithmetic, line)
+    if fixed != line:
+        return fixed
+    if "소수는" in line and "1과" in line and "자기 자신" in line and "1보다 큰" not in line:
+        return "소수는 1보다 큰 자연수 중 약수가 1과 자기 자신, 두 개뿐인 수입니다."
+
+    for match in EQUATION.finditer(line):
+        left, operator, right = match.groups()
+        if operator != "=":
+            continue
+        try:
+            lhs, _ = parse_exact(left)
+            rhs, _ = parse_exact(right)
+        except MathVerificationError:
+            continue
+        if not lhs.free_symbols and not rhs.free_symbols:
+            if sp.simplify(lhs - rhs).is_zero is not True:
+                return line[:match.start(3)] + exact_display(lhs) + line[match.end(3):]
+        elif lhs.is_Symbol and not rhs.free_symbols:
+            for past in reversed(previous):
+                first = next(EQUATION.finditer(past), None)
+                if not first or first[2] != "=":
+                    continue
+                try:
+                    answer = equation_solution(first[1], first[3], "=")
+                except MathVerificationError:
+                    break
+                if answer and answer[0] == lhs and isinstance(answer[1], sp.FiniteSet) and len(answer[1]) == 1:
+                    return line[:match.start(3)] + exact_display(next(iter(answer[1]))) + line[match.end(3):]
+                break
+    if re.search(r"그래프|지나|좌표|꼭짓점", line):
+        point = re.search(r"\((-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)\)", line)
+        if point:
+            for candidate in [line, *reversed(previous)]:
+                spec = math_visual(candidate)
+                if not spec or spec["kind"] != "curve":
+                    continue
+                try:
+                    fn, excluded = parse_exact((spec.get("latex") or spec["formula"]).partition("=")[2])
+                    variable = sp.Symbol("x", real=True)
+                    x = sp.Rational(point[1])
+                    if "꼭짓점" in line:
+                        poly = fn.as_poly(variable)
+                        if poly is None or poly.degree() != 2:
+                            break
+                        x = -poly.nth(1) / (2 * poly.nth(2))
+                    if any(sp.simplify(part.subs(variable, x)).is_zero for part in excluded):
+                        break
+                    y = sp.simplify(fn.subs(variable, x))
+                    if x.is_Rational and y.is_Rational and y.q == 1 and x.q == 1:
+                        return line[:point.start()] + f"({x}, {y})" + line[point.end():]
+                except MathVerificationError:
+                    pass
+                break
+    return None
+
+
+def repair_script(script):
+    """Return verified text, audit notes, and an optional preverified dissection."""
+    try:
+        validate_text(script)
+        return script, [], None
+    except MathVerificationError:
+        pass
+    proof = pythagorean_repair(script)
+    if proof:
+        text, passages, specs = proof
+        return text, ["피타고라스 증명 · 직각변, 배치, 넓이와 일반식을 다시 계산해 검증된 구성으로 바꿨습니다."], (passages, specs)
+
+    # Keep line numbers stable and recheck the entire script after each correction pass.
+    original = script.splitlines()
+    lines = list(original)
+    notes = []
+    changed = set()
+    for _ in range(min(32, max(1, len(lines) + 1))):
+        text = "\n".join(lines)
+        try:
+            validate_text(text)
+        except MathVerificationError as error:
+            positions = [int(number) - 1 for number in re.findall(r"(?m)^(\d+)번째 줄", str(error))]
+            if not positions:
+                break
+            for i in positions:
+                if not 0 <= i < len(lines):
+                    continue
+                replacement = repair_line(lines[i], lines[:i]) if i not in changed else None
+                if replacement and replacement != lines[i]:
+                    lines[i] = replacement
+                    notes.append(f"{i + 1}번째 줄 · 자동 계산: {original[i]} → {replacement}")
+                else:
+                    lines[i] = "이 부분은 추가 조건이 필요합니다."
+                    notes.append(f"{i + 1}번째 줄 · 확인할 수 없는 주장 생략: {original[i]}")
+                changed.add(i)
+        else:
+            return text, notes, None
+    return ("이 설명은 자동으로 확인할 수 있는 조건이 부족합니다.",
+            notes + ["자동 확인 범위를 벗어난 수학 주장은 영상에서 제외했습니다."], None)
