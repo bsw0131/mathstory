@@ -27,6 +27,7 @@ from shorts_timing import align_script, focus_frame, spoken_characters, transcri
 from shorts_math import LATEX_BLOCK, VISUAL_NAMES, geometry_points_for, group_beats, join_proof_lines, latex_caption, math_visual, step_frames
 from shorts_fonts import FAMILY as TEXT_FAMILY, FONT_NAMES, find_font_directory
 from shorts_verify import MathVerificationError, math_sensitive, validate_text, validate_visual, verify_same_geometry, verify_same_graph
+from shorts_repair import repair_script
 from shorts_engine_tools import geogebra_commands
 
 
@@ -722,7 +723,33 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
             if window else ""
         ))
 
-    if variant == "riemann":
+    if variant == "rearrangement":
+        def point(pair):
+            return (round(292 + pair[0] * 460), round(1110 - pair[1] * 460))
+
+        corners = [point(pair) for pair in [(1, 0), (1, 1), (0, 1), (0, 0)]]
+        inner = [point(pair) for pair in lines["points"]]
+        stage = lines["stage"]
+        if stage < 3:
+            if stage:
+                draw(polygon(corners), "352C23")
+            for i in range(4 if stage else 1):
+                triangle = [inner[i], corners[i], inner[(i + 1) % 4]]
+                draw(polygon(triangle), ("93643C", "986C41", "855A38", "A77948")[i],
+                     start=i * window // 3)
+            if stage:
+                draw(polygon(inner), WARM_ORANGE, start=window)
+                text(880, 75, f'{lines["area"]}' if stage == 2 else "c²", color="20170D", start=window)
+            formula = (f'a = {lines["a"]}     b = {lines["b"]}' if stage == 0 else
+                       f'a + b = {lines["side"]}' if stage == 1 else
+                       f'{lines["outer_area"]} − {lines["triangles_area"]} = {lines["area"]}')
+            text(1210, 78, formula, start=window)
+        else:
+            text(760, 78, "(a + b)² = 2ab + c²")
+            text(900, 78, "a² + 2ab + b² = 2ab + c²", start=frames // 4)
+            text(1060, 105, "a² + b² = c²", color=WARM_ORANGE, start=frames // 2)
+            trace([(314, 1130), (522, 1126), (730, 1130)], frames // 2, 22)
+    elif variant == "riemann":
         draw(rectangle(300, 770, 745, 773), "C4BCA5", start=after_title)
         draw(rectangle(399, 642, 402, 904), "C4BCA5", start=after_title)
         draw(rectangle(543, 640, 550, 900), WARM_ORANGE, start=reveal_mark,
@@ -1400,14 +1427,44 @@ def render(output, scenes, media, seconds, report, *,
         count = min(len(media), seconds * 2)
         scenes = [("", ((index + 1) * seconds * FPS // count)
                    - (index * seconds * FPS // count)) for index in range(count)]
-    passages = scene_texts(script, len(scenes), video_format)
+    original_script = script
+    script, repair_notes, proof = repair_script(script)
+    if repair_notes:
+        media, overrides, edits = [], {}, {}
+        if narration:
+            repair_notes.append("수정 전 녹음은 영상에서 제외했습니다.")
+            narration = None
+    if proof:
+        passages, specs = proof
+        count = len(passages)
+        if preview_index is not None:
+            preview_index = min(count - 1, preview_index * count // max(1, len(scenes)))
+        scenes = [("", ((i + 1) * seconds * FPS // count) - (i * seconds * FPS // count))
+                  for i in range(count)]
+    else:
+        passages = scene_texts(script, len(scenes), video_format)
+        specs = []
     headline = video_headline(script, title or "") if title is not None else ""
+    if proof and not title:
+        headline = specs[0]["title"]
     overrides = overrides or {}
     edits = edits or {}
+    force_text = False
+    try:
+        if proof:
+            validate_text(headline)
+        else:
+            verify_project(script, scenes, passages, edits, media, overrides, headline, cards, report)
+    except MathVerificationError as error:
+        headline = specs[0]["title"] if proof else "수학 설명"
+        repair_notes.append(f"확인이 어려운 제목 또는 장면 요소를 기본 설명으로 교체했습니다.\n{error}")
+        edits, overrides, media = {}, {}, []
+        force_text = not proof
+    if repair_notes:
+        report("검증된 내용으로 자동 보정해 제작 중")
     timeline = scene_timeline(scenes, passages, edits, narration, video_format)
     if preview_index is not None and not 0 <= preview_index < len(scenes):
         raise ValueError("미리 볼 장면을 선택해 주세요.")
-    verify_project(script, scenes, passages, edits, media, overrides, headline, cards, report)
     executable = find_ffmpeg()
     search_results = {}
     try:
@@ -1440,13 +1497,17 @@ def render(output, scenes, media, seconds, report, *,
                                            [round(i * frames / max(1, len(characters))) for i in range(len(characters))])
                 report(f"장면 {index + 1}/{len(scenes)} 처리 중" + (f" · {query}" if query else ""))
                 fixed_source = overrides.get(scene_key)
-                use_verified_card = cards or edit.get("concept") or math_sensitive(passage)
+                use_verified_card = cards or repair_notes or edit.get("concept") or math_sensitive(passage)
                 card = scene_card(passage, script, edit) if use_verified_card and not media and not fixed_source else None
+                if proof:
+                    card = (specs[index]["title"], specs[index], "rearrangement")
+                elif force_text:
+                    card = fallback_card(passage, query, script)
                 if math_sensitive(passage) and not card:
                     card = fallback_card(passage, query, script)
                 math_clip = None
                 positions = None
-                if card:
+                if card and not (force_text or proof):
                     spec = scene_math(passage, edit)
                     if spec:
                         if spec["kind"] in {"formula", "proof"} and len(spec["lines"]) > 1:
@@ -1523,7 +1584,7 @@ def render(output, scenes, media, seconds, report, *,
                         if video_format == LONGFORM:
                             landscape_overlays(overlay, kind, wide_card=bool(card and len(card) == 3),
                                                preserve_geometry=bool(card and len(card) == 3 and
-                                                                      card[2].startswith("geometry-")))
+                                                                      (card[2].startswith("geometry-") or proof)))
                 split = fixed_source and len(paths) > 1
                 still = not card and not split and source.suffix.lower() in STILL_SUFFIXES
                 video_filter = scene_filters(passage, frames, index, len(scenes),
@@ -1572,6 +1633,13 @@ def render(output, scenes, media, seconds, report, *,
             credit = output.with_suffix(".sources.txt")
             credit.write_text("미디어 출처\n\n" + ("\n".join(sources) if sources else "외부 미디어 사용 없음")
                               + "\n", encoding="utf-8")
+            audit = output.with_suffix(".math-edits.txt")
+            if repair_notes:
+                audit.write_text("\n\n".join(["수학 자동 보정", *repair_notes,
+                                               "원본 대본\n" + original_script,
+                                               "제작 대본\n" + script]) + "\n", encoding="utf-8")
+            else:
+                audit.unlink(missing_ok=True)
         except PermissionError:
             raise RuntimeError(
                 "파일을 저장할 권한이 없거나 기존 영상이 열려 있습니다. "
@@ -2212,6 +2280,9 @@ class App:
             status = []
             try:
                 verify_project(script, scenes, passages, edits, media, overrides, title, cards, status.append)
+            except MathVerificationError:
+                _, notes, _ = repair_script(script)
+                self.root.after(0, done, True, "\n".join(notes) or "검증이 어려운 장면 요소는 제작 시 기본 설명으로 교체됩니다.")
             except Exception as error:
                 self.root.after(0, done, False, str(error))
             else:
@@ -2235,8 +2306,6 @@ class App:
             mode = self.video_format.get()
             scenes = [] if media else read_plan(raw or automatic_plan(script, seconds, mode), seconds)
             settings = self.render_options(script, scenes, media)
-            if scenes:
-                scene_timeline(scenes, scene_texts(script, len(scenes), mode), self.edits, self.narration, mode)
             self.save_draft()
         except ValueError as error:
             messagebox.showerror("입력 확인", str(error))
