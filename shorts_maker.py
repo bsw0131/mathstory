@@ -28,7 +28,7 @@ from shorts_math import LATEX_BLOCK, VISUAL_NAMES, geometry_mark_paths, geometry
 from shorts_fonts import FAMILY as TEXT_FAMILY, FONT_NAMES, find_font_directory
 from shorts_verify import MathVerificationError, math_sensitive, validate_text, validate_visual, verify_same_geometry, verify_same_graph
 from shorts_repair import monte_carlo_points, repair_script
-from shorts_engine_tools import geogebra_commands
+from shorts_engine_tools import geogebra_commands, render_engines, rsa_visual, solved_equation
 
 
 FPS = 30
@@ -542,6 +542,8 @@ def scene_math(passage, edit):
     spec = next((shape for line in script_lines(text) if (shape := math_visual(line))), None) or whole
     if spec and spec["kind"] == "geometry" and spec["shape"] != "circle":
         spec["marks"] = geometry_marks(geometry_points_for(spec), text)
+    if spec and spec["kind"] == "formula":
+        spec = solved_equation(spec)
     return spec
 
 
@@ -593,7 +595,7 @@ def pencil_outline(points, width, offset=0):
     return polygon(sides[0] + sides[1][::-1])
 
 
-def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_positions=None):
+def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_positions=None, step_headings=()):
     title, lines = card[:2]
     variant = card[2] if len(card) == 3 else None
     # Keep the reveal short so the completed card remains readable for most of the scene.
@@ -932,7 +934,8 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
             if end <= start:
                 continue
             color = WARM_ORANGE if index == len(lines) - 1 else PAPER_WHITE
-            text(691, 40, f"{index + 1} / {len(lines)}", color=MUTED_LABEL, start=start, end=end)
+            label = step_headings[index] if index < len(step_headings) else f"{index + 1} / {len(lines)}"
+            text(691, 40, label, color=MUTED_LABEL, start=start, end=end)
             if variant == "formula-steps":
                 text(855, 132, line, color=color, start=start, end=end,
                      fade_out=120 if index < len(lines) - 1 else 0, settle=index == len(lines) - 1)
@@ -1391,19 +1394,9 @@ def split_inputs(paths, final_filter, video_format=SHORTS):
 
 
 def render_math_clip(spec, folder, video_format, frames, motion, preference, report):
-    if preference == "기본 벡터":
+    engines = render_engines(spec, preference)
+    if not engines:
         return None
-    if spec["kind"] == "curve":
-        if preference == "Manim 우선":
-            engines = ("manim", "matplotlib", "plotly")
-        elif preference == "Plotly 우선" or (preference == "자동 선택" and len(spec["segments"]) > 1):
-            engines = ("plotly", "matplotlib", "manim")
-        else:
-            engines = ("matplotlib", "manim", "plotly")
-    elif spec["kind"] == "formula":
-        engines = ("manim", "matplotlib")
-    else:
-        engines = ("manim",)
     worker = Path(__file__).with_name("shorts_math_render.py")
     sequential = bool(spec.get("step_times") or spec.get("continuous"))
     if sequential and not spec.get("continuous") and frames > 75 * FPS:
@@ -1531,6 +1524,7 @@ def render(output, scenes, media, seconds, report, *,
     output = output.resolve()
     temp_output = output.with_name(f".shorts-{uuid.uuid4().hex}.mp4")
     sources = []
+    constructions = []
     used = set()
     if media:
         count = min(len(media), seconds * 2)
@@ -1550,7 +1544,7 @@ def render(output, scenes, media, seconds, report, *,
         count = len(passages)
         if preview_index is not None:
             preview_index = min(count - 1, preview_index * count // max(1, len(scenes)))
-        weights = ([max(55, len(passage)) for passage in passages] if specs[0]["kind"] == "monte-carlo-pi"
+        weights = ([max(55, len(passage)) for passage in passages] if any(row["kind"] == "monte-carlo-pi" for row in specs)
                    else [1] * count)
         boundaries = [0]
         weight_total = sum(weights)
@@ -1568,6 +1562,15 @@ def render(output, scenes, media, seconds, report, *,
     overrides = overrides or {}
     edits = edits or {}
     force_text = False
+    text_only_indices = set()
+    if proof:
+        for i, (passage, spec) in enumerate(zip(passages, specs)):
+            if spec["kind"] == "ordinary":
+                try:
+                    validate_visual(scene_math(passage, {}))
+                except MathVerificationError as error:
+                    text_only_indices.add(i)
+                    repair_notes.append(f"장면 {i + 1} · 확인되지 않은 도형·그래프 생략: {error}")
     try:
         if proof:
             validate_text(headline)
@@ -1600,7 +1603,7 @@ def render(output, scenes, media, seconds, report, *,
             temp_output.touch(exist_ok=False)
             concat = []
             shared_clips = {}
-            if proof and specs[0]["kind"] == "rearrangement":
+            if proof and all(row["kind"] == "rearrangement" for row in specs) and len(specs) == 4:
                 # All four proof stages share the same Manim scene and the same frame clock as captions.
                 continuous_spec = {**specs[0], "continuous": True,
                                    "title": "" if headline else specs[0]["title"],
@@ -1609,7 +1612,7 @@ def render(output, scenes, media, seconds, report, *,
                                         sum(row["frames"] for row in timeline), motion, math_engine, report)
                 if clip:
                     shared_clips.update({i: (clip, row["offset"]) for i, row in enumerate(timeline)})
-            elif not (media or force_text) and math_engine != "기본 벡터":
+            elif not (proof or media or force_text) and math_engine != "기본 벡터":
                 for spec, indices in shared_visual_runs(scenes, passages, edits, overrides, cards):
                     if preview_index is not None and preview_index not in indices:
                         continue
@@ -1639,12 +1642,16 @@ def render(output, scenes, media, seconds, report, *,
                 fixed_source = overrides.get(scene_key)
                 use_verified_card = cards or repair_notes or edit.get("concept") or math_sensitive(passage)
                 card = scene_card(passage, script, edit) if use_verified_card and not media and not fixed_source else None
-                if proof:
+                structured = bool(proof and specs[index]["kind"] != "ordinary")
+                if structured:
                     spec = specs[index]
                     stage_title = (("정사각형과 원", "점이 원 안에 들어갈 확률", "무작위 표본으로 계산")[spec["stage"]]
                                    if spec["kind"] == "monte-carlo-pi" else spec["title"])
                     card = (stage_title, spec, spec["kind"])
-                elif force_text:
+                    if spec["kind"] == "monte-carlo-pi":
+                        numerical = " · NumPy 교차 검산" if spec["numpy_checked"] else ""
+                        report(f"장면 {index + 1} · 몬테카를로 벡터 렌더링{numerical}")
+                elif force_text or index in text_only_indices:
                     card = fallback_card(passage, query, script)
                 elif repair_notes and not passage:
                     card = ("", [])
@@ -1654,9 +1661,16 @@ def render(output, scenes, media, seconds, report, *,
                 math_clip = continuous_clip
                 if continuous_clip and not card:
                     card = native_math_card(scene_math(passage, edit))
+                if continuous_clip and not proof:
+                    current_visual = scene_math(passage, edit)
+                    if current_visual and current_visual["kind"] in {"curve", "geometry"}:
+                        constructions.append((index + 1, geogebra_commands(current_visual)))
                 positions = None
-                if card and not (force_text or proof or continuous_clip):
+                step_headings = ()
+                if card and not (force_text or index in text_only_indices or structured or continuous_clip):
                     spec = scene_math(passage, edit)
+                    if spec is None and not (media or fixed_source or edit.get("concept") or edit.get("heading")):
+                        spec = rsa_visual(passage, script)
                     if spec:
                         if spec["kind"] == "geometry":
                             card = native_math_card(spec)
@@ -1669,6 +1683,9 @@ def render(output, scenes, media, seconds, report, *,
                             positions = step_frames(frames, len(spec["lines"]), anchors)
                             spec = {**spec, "step_times": [frame / FPS for frame in positions]}
                             card = native_math_card(spec)
+                            step_headings = spec.get("headings", ())
+                        if spec["kind"] in {"curve", "geometry"}:
+                            constructions.append((index + 1, geogebra_commands(spec)))
                         if edit.get("heading"):
                             spec = {**spec, "title": edit["heading"]}
                         math_clip = render_math_clip(spec, cache_dir or work, video_format, frames,
@@ -1719,7 +1736,8 @@ def render(output, scenes, media, seconds, report, *,
                 if card and not math_clip:
                     report(f"장면 {index + 1}/{len(scenes)} · 설명 카드")
                     write_card(work / f"card-{index:02d}.ass", card, frames, motion,
-                               heading=edit.get("heading"), focus_at=focus_at, step_positions=positions)
+                               heading=edit.get("heading"), focus_at=focus_at, step_positions=positions,
+                               step_headings=step_headings)
                 segment = f"scene-{index:02d}.mp4"
                 if captions and passage:
                     write_subtitles(work / f"caption-{index:02d}.ass", passage, frames, timing.get("ranges"))
@@ -1787,6 +1805,12 @@ def render(output, scenes, media, seconds, report, *,
             credit = output.with_suffix(".sources.txt")
             credit.write_text("미디어 출처\n\n" + ("\n".join(sources) if sources else "외부 미디어 사용 없음")
                               + "\n", encoding="utf-8")
+            geogebra = output.with_suffix(".geogebra.txt")
+            if constructions:
+                geogebra.write_text("\n\n".join(f"장면 {index}\n" + "\n".join(commands)
+                                                for index, commands in constructions) + "\n", encoding="utf-8")
+            else:
+                geogebra.unlink(missing_ok=True)
             audit = output.with_suffix(".math-edits.txt")
             if repair_notes:
                 audit.write_text("\n\n".join(["수학 자동 보정", *repair_notes,
