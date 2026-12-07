@@ -46,16 +46,35 @@ def solved_equation(spec):
             return spec
         coefficient, offset = polynomial.all_coeffs()
         result = next(iter(roots))
-        steps = [(sp.latex(a), sp.latex(b)), (sp.latex(coefficient * variable), sp.latex(-offset)),
-                 (str(variable), sp.latex(result))]
-        equations = []
-        for lhs, rhs in steps:
+        initial = (sp.latex(a), sp.latex(b))
+        reduced = (sp.latex(coefficient * variable), sp.latex(-offset))
+        steps = [(initial, "", ())]
+        constant = a.subs(variable, 0)
+        if b.is_number and sp.expand(a - coefficient * variable - constant) == 0 and constant:
+            sign = "-" if constant > 0 else "+"
+            operation = f"{sign} {sp.latex(abs(constant))}"
+            pieces = (initial[0], operation, "=", initial[1], operation)
+            steps.append(((f"{initial[0]} {operation}", f"{initial[1]} {operation}"),
+                          f"양변에서 {abs(constant)} 빼기" if sign == "-" else f"양변에 {abs(constant)} 더하기", pieces))
+        steps.append((reduced, "", ()))
+        if coefficient != 1:
+            divisor = sp.latex(coefficient)
+            shown_divisor = divisor if coefficient.is_Integer and coefficient > 0 else f"({divisor})"
+            pieces = (reduced[0], rf"\div {shown_divisor}", "=", reduced[1], rf"\div {shown_divisor}")
+            steps.append(((rf"\frac{{{reduced[0]}}}{{{divisor}}}", rf"\frac{{{reduced[1]}}}{{{divisor}}}"),
+                          "양변을 같은 수로 나누기", pieces))
+        steps.append(((str(variable), sp.latex(result)), "", ()))
+        equations, displays, headings, emphasis = [], [], [], []
+        for (lhs, rhs), heading, pieces in steps:
             equation_solution(lhs, rhs, "=", solution)
             tex = f"{lhs} = {rhs}"
             if tex not in equations:
                 equations.append(tex)
-        return {**spec, "title": "일차방정식 풀기", "lines": [latex_plain(line) for line in equations],
-                "latex_lines": equations}
+                displays.append(latex_plain(" ".join(pieces) if pieces else tex).replace(" / ", " ÷ ") if pieces else latex_plain(tex))
+                headings.append(heading)
+                emphasis.append(pieces)
+        return {**spec, "title": "일차방정식 풀기", "lines": displays, "latex_lines": equations,
+                "headings": headings, "operation_pieces": emphasis}
     except MathVerificationError:
         return spec
 
