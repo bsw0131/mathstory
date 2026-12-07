@@ -93,6 +93,12 @@ def math_visual(text):
     text = " ".join(text.split())
     if not text:
         return None
+    if re.search(r"가정|전제|왜냐하면", text) and re.search(r"따라서|그러므로|결론", text):
+        content = re.sub(r"^(?:먼저\s*[,，]?\s*)?가정합니다[.!?。]\s*", "", text)
+        steps = [s.strip(" .!?。") for s in re.split(r"(?<=[.!?。])\s+|(?=따라서|그러므로|결론적으로)", content)]
+        steps = [step for step in steps if 3 <= len(step) <= 52]
+        if 2 <= len(steps) <= 4:
+            return {"kind": "proof", "title": "전제에서 결론까지", "lines": steps}
     graph = re.search(r"(?:\by|f\s*\(x\))\s*=\s*([0-9A-Za-zπ().^²³+−\-*/×÷\s]{1,70})", text, re.IGNORECASE)
     if graph:
         expression = graph[1].strip().rstrip(".")
@@ -119,7 +125,8 @@ def math_visual(text):
                 "formula": "A = bh / 2" if "넓이" in text else "", "labels": ["b", "h"]}
     equations = re.findall(r"(?<!\w)(?:[0-9a-dxX][0-9a-dxX ^²³+−\-×÷*/().]*?)\s*=\s*"
                            r"[0-9a-dxX+−\-][0-9a-dxX ^²³+−\-×÷*/().]*", text)
-    equations = [equation.strip().rstrip(".") for equation in equations if len(equation.strip()) <= 44]
+    equations = list(dict.fromkeys(equation.strip().rstrip(".") for equation in equations
+                                   if len(equation.strip()) <= 44))
     arithmetic = re.search(r"(\d{1,6})(?:과|와|에|에서)\s*(\d{1,6})(?:을|를|으로|로)?\s*"
                            r"(곱하면|더하면|빼면|나누면)\s*(-?\d{1,9}(?:\.\d+)?)", text)
     if arithmetic and not equations:
@@ -129,11 +136,6 @@ def math_visual(text):
     if equations:
         return {"kind": "formula", "title": "식의 계산" if len(equations) == 1 else "수식의 전개",
                 "lines": equations[:4]}
-    if re.search(r"가정|전제|왜냐하면", text) and re.search(r"따라서|그러므로|결론", text):
-        steps = [s.strip(" .!?。") for s in re.split(r"(?<=[.!?。])\s+|(?=따라서|그러므로|결론적으로)", text)]
-        steps = [step for step in steps if 3 <= len(step) <= 52]
-        if 2 <= len(steps) <= 4:
-            return {"kind": "proof", "title": "전제에서 결론까지", "lines": steps}
     definition = re.search(r"^(.{1,18}?)란\s+([^.!?。]{4,56})", text)
     if definition:
         return {"kind": "definition", "title": definition[1].strip() + "란?", "lines": [definition[2].strip()]}
@@ -164,3 +166,35 @@ def group_beats(lines, count):
         start = end
     groups.append(" ".join(lines[start:]))
     return groups
+
+
+def join_proof_lines(lines):
+    result = []
+    index = 0
+    while index < len(lines):
+        current = lines[index]
+        if re.match(r"(?:먼저\s+)?(?:가정|전제)", current):
+            for stop in range(index + 1, min(index + 4, len(lines))):
+                if re.match(r"따라서|그러므로|결론적으로", lines[stop]):
+                    merged = " ".join(lines[index:stop + 1])
+                    if (math_visual(merged) or {}).get("kind") == "proof":
+                        current, index = merged, stop
+                    break
+        result.append(current)
+        index += 1
+    return result
+
+
+def step_frames(frames, count, anchors=()):
+    """Place one visible step at a time, preserving room for the final step."""
+    if count < 1:
+        return []
+    hold = max(1, min(24, frames // count))
+    starts = [0]
+    for index in range(1, count):
+        anchor = anchors[index] if index < len(anchors) else None
+        desired = round(index * frames / count) if anchor is None else anchor
+        earliest = starts[-1] + hold
+        latest = frames - (count - index) * hold
+        starts.append(max(starts[-1], min(latest, max(earliest, desired))))
+    return starts
