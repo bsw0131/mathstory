@@ -305,7 +305,7 @@ def wrap_complete_sentence(sentence, width=CAPTION_MAX_WIDTH):
 
 def video_headline(script, custom_title=""):
     if custom_title.strip():
-        return " ".join(custom_title.split())
+        return custom_title.strip()
     declared = re.search(r"^\s*제목\s*[:：]\s*(.+)", script, re.MULTILINE)
     if declared:
         return declared[1].strip()
@@ -1586,8 +1586,9 @@ def render(output, scenes, media, seconds, report, *,
     else:
         passages = scene_texts(script, len(scenes), video_format)
         specs = []
-    headline = video_headline(script, title or "") if title is not None else ""
-    if proof and not title:
+    custom_headline = (title or "").strip()
+    headline = video_headline(script, custom_headline) if title is not None else ""
+    if proof and not custom_headline and title is not None:
         headline = specs[0]["title"]
     overrides = overrides or {}
     edits = edits or {}
@@ -1601,13 +1602,21 @@ def render(output, scenes, media, seconds, report, *,
                 except MathVerificationError as error:
                     text_only_indices.add(i)
                     repair_notes.append(f"장면 {i + 1} · 확인되지 않은 도형·그래프 생략: {error}")
+    if custom_headline and math_sensitive(custom_headline):
+        try:
+            validate_text(custom_headline, context=script)
+        except MathVerificationError as error:
+            raise MathVerificationError(f"제목란의 수학 내용을 확인해 주세요.\n\n{error}") from None
     try:
         if proof:
-            validate_text(headline)
+            if not custom_headline:
+                validate_text(headline)
         else:
-            verify_project(script, scenes, passages, edits, media, overrides, headline, cards, report)
+            verify_project(script, scenes, passages, edits, media, overrides,
+                           "" if custom_headline else headline, cards, report)
     except MathVerificationError as error:
-        headline = specs[0]["title"] if proof else "수학 설명"
+        if not custom_headline and headline:
+            headline = specs[0]["title"] if proof else "수학 설명"
         repair_notes.append(f"확인이 어려운 제목 또는 장면 요소를 기본 설명으로 교체했습니다.\n{error}")
         edits, overrides, media = {}, {}, []
         force_text = not proof
@@ -1889,12 +1898,12 @@ class App:
         root.minsize(610, 590)
         form = ttk.Frame(root, padding=20)
         form.pack(fill="both", expand=True)
-        title_row = ttk.Frame(form)
-        title_row.pack(fill="x", pady=(0, 10))
-        ttk.Label(title_row, text="상단 제목 · 비우면 자동").pack(side="left", padx=(0, 10))
-        self.top_title = ttk.Entry(title_row)
-        self.top_title.pack(side="left", fill="x", expand=True)
-        ttk.Label(form, text="한국어 대본").pack(anchor="w")
+        ttk.Label(form, text="제목").pack(anchor="w")
+        self.top_title = ttk.Entry(form)
+        self.top_title.pack(fill="x", pady=(4, 3))
+        ttk.Label(form, text="영상 상단에 고정됩니다. 비워 두면 자동으로 제목을 만듭니다.").pack(
+            anchor="w", pady=(0, 12))
+        ttk.Label(form, text="영상 대본").pack(anchor="w")
         self.script = tk.Text(form, height=8, wrap="word", undo=True)
         self.script.pack(fill="both", expand=True, pady=(4, 12))
         settings = ttk.Frame(form)
