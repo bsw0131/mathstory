@@ -19,12 +19,12 @@ GRID = "#302F3B"
 def render_manim(spec, output, horizontal, duration, animate):
     import numpy as np
     from manim import (
-        Axes, Circle, Create, Dot, DOWN, FadeIn, GrowArrow, Line, LaggedStart,
-        LEFT, Polygon, Rectangle, RIGHT, Rotate, Scene, Text, TransformFromCopy, UP, VGroup, VMobject,
-        Arrow, tempconfig,
+        Axes, Circle, Create, Dot, DOWN, FadeIn, Line, LaggedStart,
+        LEFT, MovingCameraScene, Polygon, Rectangle, RIGHT, Rotate, Text, Transform, UP, VGroup, VMobject,
+        FadeOut, smooth, tempconfig,
     )
 
-    class MathScene(Scene):
+    class MathScene(MovingCameraScene):
         def construct(self):
             canvas = 11 if horizontal else 4.05
             header = self.label(spec["title"], 32 if horizontal else 25, canvas - 0.18).move_to(2.30 * UP)
@@ -70,32 +70,69 @@ def render_manim(spec, output, horizontal, duration, animate):
                             self.play(figure.animate.set_fill(ACCENT, opacity=0.13), run_time=t * 0.5)
                         else:
                             figure.set_fill(ACCENT, opacity=0.13)
-                    self.show(formula, t)
+                    if animate:
+                        self.play(FadeIn(formula, shift=0.07 * UP),
+                                  self.camera.frame.animate.scale(0.965).shift(0.09 * DOWN),
+                                  run_time=max(0.1, t), rate_func=smooth)
+                    else:
+                        self.add(formula)
+            elif kind in {"formula", "proof"} and len(spec["lines"]) > 1:
+                self.show_steps(canvas)
             else:
                 lines = spec["lines"]
                 gap = min(0.85, 2.7 / max(1, len(lines)))
-                previous = None
                 for index, value in enumerate(lines):
                     y = 0.30 + (len(lines) - 1 - 2 * index) * gap / 2
                     color = ACCENT if index == len(lines) - 1 and kind == "formula" else FOREGROUND
-                    if index and kind == "proof":
-                        arrow = Arrow((0, y + gap * 0.62, 0), (0, y + gap * 0.36, 0),
-                                      color=ACCENT, buff=0, stroke_width=4)
-                        if animate:
-                            self.play(GrowArrow(arrow), run_time=max(0.1, t * 0.22))
-                        else:
-                            self.add(arrow)
                     if kind in {"proof", "definition"}:
                         value = "\n".join(textwrap.wrap(value, width=30 if horizontal else 20,
                                                         break_long_words=False, break_on_hyphens=False))
                     label = self.label(value, 36 if kind == "formula" else 27, canvas, color).move_to(y * UP)
-                    stage = t / max(1, len(lines)) * 1.65
-                    if animate and kind == "formula" and previous is not None:
-                        self.play(TransformFromCopy(previous, label), run_time=max(0.15, stage))
-                    else:
-                        self.show(label, stage)
-                    previous = label
-            self.wait(max(1 / 24, duration - self.renderer.time), frozen_frame=False)
+                    self.show(label, t / max(1, len(lines)) * 1.65)
+            self.hold_until(duration)
+
+        def hold_until(self, time):
+            remaining = time - self.renderer.time
+            if remaining >= 1 / 24:
+                self.wait(remaining, frozen_frame=True)
+
+        def show_steps(self, canvas):
+            lines = spec["lines"]
+            starts = spec.get("step_times", [i * duration / len(lines) for i in range(len(lines))])
+            ends = [*starts[1:], duration]
+            formula = spec["kind"] == "formula"
+            current = counter = None
+            for index, (line, start, end) in enumerate(zip(lines, starts, ends)):
+                self.hold_until(start)
+                final = index == len(lines) - 1
+                color = ACCENT if final else FOREGROUND
+                if not formula:
+                    line = "\n".join(textwrap.wrap(line, width=28 if horizontal else 19,
+                                                   break_long_words=False, break_on_hyphens=False))
+                target = self.label(line, 54 if formula else 37, canvas, color).move_to(0.23 * UP)
+                badge = self.label(f"{index + 1} / {len(lines)}", 22, canvas, GUIDE).move_to(1.30 * UP)
+                transition = min(0.38, max(0.09, (end - start) * 0.36))
+                if not animate or end - start < 0.15:
+                    if current is not None:
+                        self.remove(current, counter)
+                    self.add(target, badge)
+                    current, counter = target, badge
+                elif current is None:
+                    self.play(FadeIn(target, shift=0.05 * UP), FadeIn(badge), run_time=transition,
+                              rate_func=smooth)
+                    current, counter = target, badge
+                elif formula:
+                    actions = [Transform(current, target), Transform(counter, badge)]
+                    if final:
+                        actions.append(self.camera.frame.animate.scale(0.94).shift(0.10 * DOWN))
+                    self.play(*actions, run_time=transition, rate_func=smooth)
+                else:
+                    self.play(FadeOut(current), FadeOut(counter), run_time=transition * 0.42, rate_func=smooth)
+                    actions = [FadeIn(target, shift=0.04 * UP), FadeIn(badge)]
+                    if final:
+                        actions.append(self.camera.frame.animate.scale(0.96).shift(0.08 * DOWN))
+                    self.play(*actions, run_time=transition * 0.58, rate_func=smooth)
+                    current, counter = target, badge
 
         def show(self, item, duration):
             if animate:
