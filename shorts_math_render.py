@@ -13,7 +13,7 @@ from contextlib import ExitStack
 from xml.etree import ElementTree
 
 from shorts_fonts import FAMILY, FONT_NAMES, find_font_directory
-from shorts_math import geometry_points_for, mathtext_formula
+from shorts_math import geometry_mark_paths, geometry_points_for, mathtext_formula
 
 
 BACKGROUND = "#0C0E12"
@@ -69,6 +69,8 @@ def render_manim(spec, output, horizontal, duration, animate):
                 else:
                     self.add(figure)
                 self.show(marks, t * 0.72)
+                if spec.get("marks"):
+                    self.reveal_guides(self.geometry_guides(figure.get_vertices(), spec["marks"]), t * 0.55)
                 if animate and spec.get("rotate_radius"):
                     center = figure.get_center()
                     self.play(Rotate(marks[0], angle=math.pi / 2, about_point=center),
@@ -119,6 +121,23 @@ def render_manim(spec, output, horizontal, duration, animate):
             label = self.label(value, 25, width).move_to((start + end) / 2 + normal * 0.21)
             return VGroup(guide, *ticks, label)
 
+        @staticmethod
+        def geometry_guides(points, marks):
+            palette = {"right": "#BAE8FF", "angle": "#BAE8FF", "equal": "#FFF0BA",
+                       "parallel": "#B4F2D2", "altitude": "#B4F2D2", "highlight": ACCENT}
+            result = VGroup()
+            for kind, path in geometry_mark_paths([tuple(p[:2]) for p in points], marks):
+                stroke = VMobject(stroke_color=palette[kind], stroke_width=5 if kind == "highlight" else 3)
+                stroke.set_points_as_corners([np.array([x, y, 0]) for x, y in path])
+                result.add(stroke)
+            return result.set_z_index(3)
+
+        def reveal_guides(self, guides, time):
+            if animate and time >= 0.10 and len(guides):
+                self.play(LaggedStart(*(Create(guide) for guide in guides), lag_ratio=0.07), run_time=time)
+            else:
+                self.add(guides)
+
         def show_rearrangement(self, canvas):
             import shutil
 
@@ -140,21 +159,25 @@ def render_manim(spec, output, horizontal, duration, animate):
                           self.dimension(a, c, 0.16 * (LEFT + UP), "c"))
             length = self.dimension(corners[3], corners[0], 0.20 * DOWN, spec["side"])
             shift = 1.04 * LEFT + 0.28 * UP
-            first = VGroup(pieces[0], legs).shift(shift)
+            triangle_guides = self.geometry_guides([a, b, c], spec.get("triangle_marks", []))
+            first = VGroup(pieces[0], legs, triangle_guides).shift(shift)
             self.show(first, min(0.55, arrange_at / 4))
             self.hold_until(arrange_at)
             beat = min(0.75, (area_at - arrange_at) / 3)
             if animate and beat >= 0.08:
                 self.play(first.animate.shift(-shift), FadeIn(outer), run_time=beat, rate_func=smooth)
-                self.play(FadeOut(legs), LaggedStart(*[Create(p) for p in pieces[1:]], lag_ratio=0.25),
+                self.play(FadeOut(legs), FadeOut(triangle_guides), LaggedStart(*[Create(p) for p in pieces[1:]], lag_ratio=0.25),
                           FadeIn(length), run_time=beat)
                 self.play(Create(middle), run_time=beat)
             else:
                 first.shift(-shift)
                 self.add(outer, *pieces[1:], length, middle)
-            self.remove(first, legs)
-            first.remove(legs)
+            self.remove(first, legs, triangle_guides)
+            first.remove(legs, triangle_guides)
             self.add(pieces[0])
+            self.hold_until(arrange_at + (area_at - arrange_at) * 0.55)
+            guides = self.geometry_guides(inner, spec.get("marks", []))
+            self.reveal_guides(guides, min(0.58, (area_at - arrange_at) * 0.25))
             self.hold_until(area_at)
             labels = VGroup()
             for piece in pieces:
@@ -177,7 +200,7 @@ def render_manim(spec, output, horizontal, duration, animate):
                                    39, min(3.45, canvas - 0.25), ACCENT).move_to(1.19 * DOWN)
             self.show(area, min(0.55, (proof_at - area_at) / 3))
             self.hold_until(proof_at)
-            diagram = VGroup(outer, *pieces, length, middle, labels)
+            diagram = VGroup(outer, *pieces, length, middle, labels, guides)
             available = duration - proof_at
             if animate and available > 0.42:
                 self.play(diagram.animate.scale(0.64).move_to(0.91 * UP), run_time=min(0.7, available / 5),
@@ -315,9 +338,7 @@ def render_manim(spec, output, horizontal, duration, animate):
             outline = Polygon(a, b, c, color=ACCENT, stroke_width=6)
             bottom = self.dimension(a, b, 0.20 * DOWN, measures.get("밑변", spec["labels"][0]))
             if shape == "right":
-                corner = VGroup(Line(a + 0.22 * UP, a + 0.22 * (UP + RIGHT), color=GUIDE),
-                                Line(a + 0.22 * RIGHT, a + 0.22 * (UP + RIGHT), color=GUIDE))
-                marks = VGroup(bottom, corner, self.dimension(a, c, 0.20 * LEFT, measures.get("높이", "b")),
+                marks = VGroup(bottom, self.dimension(a, c, 0.20 * LEFT, measures.get("높이", "b")),
                                self.dimension(b, c, 0.16 * (RIGHT + UP), measures.get("빗변", "c")))
             else:
                 end = np.array([c[0], a[1], 0])
