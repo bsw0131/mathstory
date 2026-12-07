@@ -229,10 +229,43 @@ def monte_carlo_plan(script):
     return "\n".join(passages), passages, specs
 
 
+def parallelogram_plan(script):
+    if "평행사변형" not in script or not re.search(r"대변|평행|대각선|마주\s*보는|이웃한", script):
+        return None
+    selected = [0]
+    for stage, pattern in ((1, r"길이|등변"), (2, r"각도|각의|내각|\d+\s*도"),
+                           (3, r"대각선|이등분|교점"), (4, r"움직|변형|모양.*바꾸")):
+        if re.search(pattern, script):
+            selected.append(stage)
+    sp = math_package()
+    width, height = sp.symbols("w h", positive=True)
+    shear = sp.Symbol("s", real=True)
+    a, b, c, d = map(sp.Matrix, [(0, 0), (width, 0), (width + shear, height), (shear, height)])
+    if b - a != c - d or c - b != d - a or a + c != b + d:
+        raise MathVerificationError("평행사변형의 변 또는 대각선 관계를 검증하지 못했습니다.")
+    u, v = b - a, d - a
+    cosine = u.dot(v) / (u.norm() * v.norm())
+    if sp.simplify(cosine.subs(shear, height / sp.sqrt(3))) != sp.Rational(1, 2):
+        raise MathVerificationError("예시의 60도 각도를 검증하지 못했습니다.")
+    if (c - d).dot(a - d) != -u.dot(v) or (d - c).dot(b - c) != u.dot(v):
+        raise MathVerificationError("평행사변형의 마주 보는 각과 이웃각을 검증하지 못했습니다.")
+    passages = [
+        "평행사변형은 두 쌍의 마주 보는 변이 각각 평행한 사각형입니다.",
+        "마주 보는 변의 길이는 각각 같습니다. 두 줄 눈금끼리 길이가 같고, 세 줄 눈금끼리 길이가 같습니다.",
+        "마주 보는 각의 크기는 같습니다. 한쪽이 60도라면 맞은편도 60도입니다. 이웃한 각은 120도이므로 합이 180도입니다.",
+        "두 대각선이 만나는 점을 표시해 볼까요? 교점은 각각의 대각선을 길이가 같은 두 부분으로 나눕니다.",
+        "두 쌍의 대변이 평행하도록 모양을 바꾸면, 대변의 길이 관계와 각의 관계, 대각선의 이등분이 그대로 유지됩니다.",
+    ]
+    specs = [{"kind": "parallelogram", "title": "평행사변형의 성질", "stage": stage,
+              "stages": selected} for stage in selected]
+    narration = [passages[stage] for stage in selected]
+    return "\n".join(narration), narration, specs
+
+
 def repair_script(script):
     """Return verified text, audit notes, and optional structured visual plans."""
     blocks = [block.strip() for block in re.split(r"\n\s*\n", script) if block.strip()]
-    if len(blocks) > 1 and any(is_monte_carlo_pi(block) for block in blocks) and any(
+    if len(blocks) > 1 and any(is_monte_carlo_pi(block) or "평행사변형" in block for block in blocks) and any(
             re.search(r"(?<![A-Za-z])RSA(?![A-Za-z])|피타고라스|일차방정식|함수\s*그래프", block, re.IGNORECASE)
             for block in blocks):
         passages, specs, notes = [], [], []
@@ -251,6 +284,10 @@ def repair_script(script):
     if simulation:
         text, passages, specs = simulation
         return text, ["몬테카를로 · 균일 표본과 원 내부 점의 실제 집계로 장면을 구성했습니다."], (passages, specs)
+    quadrilateral = parallelogram_plan(script)
+    if quadrilateral:
+        text, passages, specs = quadrilateral
+        return text, ["평행사변형 · 대변, 각, 대각선 관계를 검산한 도형으로 장면을 구성했습니다."], (passages, specs)
     try:
         validate_text(script)
         return script, [], None
