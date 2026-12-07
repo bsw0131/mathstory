@@ -772,7 +772,48 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
             if window else ""
         ))
 
-    if variant == "monte-carlo-pi":
+    if variant == "statistics":
+        stage = lines["stages"][lines["stage"]]
+        xmin, xmax = lines["x"]
+        ymin, ymax = lines["y"]
+        left, right, top, bottom = 147, 897, 630, 1120
+
+        def point(x, y):
+            return (left + (x-xmin) / (xmax-xmin) * (right-left),
+                    bottom - (y-ymin) / (ymax-ymin) * (bottom-top))
+
+        for i in range(5):
+            y = top + i * (bottom-top) / 4
+            draw(rectangle(left, y, right, y+2), CHART_GRID)
+            text(round(y), 29, f"{ymax - i*(ymax-ymin)/4:.2g}", x=104, color=MUTED_LABEL)
+        draw(rectangle(left, top, left+2, bottom), MUTED_LABEL)
+        base = max(ymin, min(ymax, 0))
+        points = stage["points"]
+        if lines["view"] == "bars":
+            half = (right-left) / len(points) * 0.38
+            for i, (x, value) in enumerate(points):
+                px, py = point(x, value)
+                _, py0 = point(x, base)
+                draw(rectangle(max(left, px-half), min(py,py0), min(right, px+half), max(py,py0)),
+                     "D69D59", start=i * window // len(points))
+        else:
+            for i, (a, b) in enumerate(zip(points, points[1:])):
+                if a != b:
+                    draw(pencil_outline([point(*a), point(*b)], 6), WARM_ORANGE,
+                         start=i * window // len(points))
+        reference = stage.get("reference", lines.get("reference"))
+        if reference is not None:
+            dashed(point(xmin, reference), point(xmax, reference), 0)
+        curve = lines.get("curve", [])
+        for a, b in zip(curve, curve[1:]):
+            draw(pencil_outline([point(*a), point(*b)], 4), PAPER_WHITE)
+        ticks = lines.get("x_ticks", [[xmin, f"{xmin:g}"], [xmax, f"{xmax:g}"]])
+        for value, label in ticks:
+            x, _ = point(value, ymin)
+            text(bottom+44, 32, label, x=round(x), color=MUTED_LABEL)
+        text(bottom+107, 42, lines["axis_label"], color=MUTED_LABEL)
+        text(bottom+193, 56, stage["caption"], color=WARM_ORANGE)
+    elif variant == "monte-carlo-pi":
         stage = lines["stage"]
         left, top, side = 252, 585, 540
         center_x, center_y = left + side // 2, top + side // 2
@@ -1533,7 +1574,7 @@ def render_math_clip(spec, folder, video_format, frames, motion, preference, rep
                    "duration": duration, "animate": motion}
         encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True)
         digest = hashlib.sha256(worker.read_bytes() + encoded.encode("utf-8")).hexdigest()[:24]
-        destination = folder / (digest + (".mp4" if engine == "manim" else ".gif"))
+        destination = folder / (digest + (".mp4" if engine == "manim" or spec["kind"] == "statistics" else ".gif"))
         if destination.is_file() and destination.stat().st_size:
             report(f"{name} 수학 장면 재사용")
             return destination
@@ -1751,7 +1792,7 @@ def render_attempt(output, scenes, media, seconds, report, *,
         if preview_index is not None:
             preview_index = min(count - 1, preview_index * count // max(1, len(scenes)))
         weights = ([max(55, len(passage)) for passage in passages]
-                   if any(row["kind"] in {"monte-carlo-pi", "parallelogram"} for row in specs)
+                   if any(row["kind"] in {"monte-carlo-pi", "parallelogram", "statistics"} for row in specs)
                    else [1] * count)
         boundaries = [0]
         weight_total = sum(weights)
@@ -1846,19 +1887,30 @@ def render_attempt(output, scenes, media, seconds, report, *,
             temp_output.touch(exist_ok=False)
             concat = []
             shared_clips = {}
-            continuous_kind = specs[0]["kind"] if proof else None
-            if (continuous_kind in {"rearrangement", "parallelogram"}
-                    and len(specs) == len(specs[0].get("stages", range(4)))
-                    and all(row["kind"] == continuous_kind for row in specs)):
-                # The diagram and its captions share the same frame clock.
-                continuous_spec = {**specs[0], "continuous": True,
-                                   "title": "" if headline else specs[0]["title"],
-                                   "step_times": [row["offset"] / FPS for row in timeline]}
-                clip = render_math_clip(continuous_spec, cache_dir or work, video_format,
-                                        sum(row["frames"] for row in timeline), motion, math_engine, report)
-                if clip:
-                    shared_clips.update({i: (clip, row["offset"]) for i, row in enumerate(timeline)})
-            elif not (proof or media or text_only_indices) and math_engine != "기본 벡터":
+            if proof:
+                for first, spec in enumerate(specs):
+                    kind = spec["kind"]
+                    if spec.get("stage") != 0 or kind not in {"rearrangement", "parallelogram", "statistics"}:
+                        continue
+                    stages = spec.get("stages", range(4))
+                    indices = range(first, first + len(stages))
+                    expected_stages = stages if kind == "parallelogram" else range(len(stages))
+                    group = specs[first:first + len(stages)]
+                    if len(group) != len(stages) or any(
+                            row["kind"] != kind or row.get("stages") != spec.get("stages") or row["stage"] != stage
+                            for row, stage in zip(group, expected_stages)):
+                        continue
+                    if preview_index is not None and preview_index not in indices:
+                        continue
+                    origin = timeline[first]["offset"]
+                    continuous_spec = {**spec, "continuous": True,
+                                       "title": "" if duplicate_heading(spec["title"]) else spec["title"],
+                                       "step_times": [(timeline[i]["offset"] - origin) / FPS for i in indices]}
+                    clip = render_math_clip(continuous_spec, cache_dir or work, video_format,
+                                            sum(timeline[i]["frames"] for i in indices), motion, math_engine, report)
+                    if clip:
+                        shared_clips.update({i: (clip, timeline[i]["offset"] - origin) for i in indices})
+            elif not (media or text_only_indices) and math_engine != "기본 벡터":
                 for spec, indices in shared_visual_runs(scenes, passages, edits, overrides, cards):
                     if preview_index is not None and preview_index not in indices:
                         continue
@@ -1906,6 +1958,8 @@ def render_attempt(output, scenes, media, seconds, report, *,
                     stage_title = (("정사각형과 원", "점이 원 안에 들어갈 확률", "무작위 표본으로 계산")[spec["stage"]]
                                    if spec["kind"] == "monte-carlo-pi" else spec["title"])
                     card = (stage_title, spec, spec["kind"])
+                    if spec["kind"] == "statistics":
+                        report(f"장면 {index + 1} · {spec['title']} 계산: {spec['engine']}")
                     if spec["kind"] == "monte-carlo-pi":
                         numerical = " · NumPy 교차 검산" if spec["numpy_checked"] else ""
                         report(f"장면 {index + 1} · 몬테카를로 벡터 렌더링{numerical}")
@@ -2136,7 +2190,7 @@ class App:
         self.busy = False
         self.pending_plan = None
         self.draft = APP_DATA / "draft.json"
-        root.title("쇼츠 영상 만들기")
+        root.title("확률·통계 영상 만들기")
         root.geometry("740x720")
         root.minsize(610, 590)
         form = ttk.Frame(root, padding=20)
