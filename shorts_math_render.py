@@ -13,7 +13,7 @@ from contextlib import ExitStack
 from xml.etree import ElementTree
 
 from shorts_fonts import FAMILY, FONT_NAMES, find_font_directory
-from shorts_math import geometry_mark_paths, geometry_points_for, mathtext_formula
+from shorts_math import geometry_mark_paths, geometry_points_for, mathtext_formula, parallelogram_marks, parallelogram_points
 
 
 BACKGROUND = "#0C0E12"
@@ -28,7 +28,7 @@ def render_manim(spec, output, horizontal, duration, animate):
     from manim import (
         Axes, Circle, Create, DashedLine, Dot, DOWN, FadeIn, Line, LaggedStart, MathTex,
         LEFT, MovingCameraScene, Polygon, RIGHT, Rotate, SVGMobject, Text, Transform, UP, VGroup, VMobject,
-        FadeOut, TransformMatchingTex, register_font, smooth, tempconfig,
+        FadeOut, TransformMatchingTex, UpdateFromAlphaFunc, register_font, smooth, tempconfig,
     )
     font_directory = find_font_directory()
     family = FAMILY if font_directory else "Malgun Gothic"
@@ -42,6 +42,8 @@ def render_manim(spec, output, horizontal, duration, animate):
             t = min(0.78, duration * 0.24)
             if kind == "rearrangement":
                 self.show_rearrangement(canvas)
+            elif kind == "parallelogram":
+                self.show_parallelogram(canvas)
             elif kind == "curve":
                 bound = spec["bound"]
                 axes = Axes(x_range=[-3, 3, 1], y_range=[-bound, bound, max(1, bound // 2)],
@@ -137,6 +139,72 @@ def render_manim(spec, output, horizontal, duration, animate):
                 self.play(LaggedStart(*(Create(guide) for guide in guides), lag_ratio=0.07), run_time=time)
             else:
                 self.add(guides)
+
+        def show_parallelogram(self, canvas):
+            shear = 1.35 / math.sqrt(3)
+            upper = 0.46 * UP
+
+            def vertices(offset):
+                return [np.array([x, y, 0]) + upper for x, y in parallelogram_points(offset)]
+
+            def outline(points):
+                return Polygon(*points, color="#9ACFFF", fill_color="#21415B", fill_opacity=0.48, stroke_width=4)
+
+            def diagonals(points):
+                a, b, c, d = points
+                center = (a + c) / 2
+                colors = ("#FFC97A", "#A9EDBE")
+                guides = VGroup()
+                for index, (left, right) in enumerate(((a, c), (b, d))):
+                    color = colors[index]
+                    guides.add(Line(left, right, color=color, stroke_width=4))
+                    for endpoint in (left, right):
+                        p = (endpoint + center) / 2
+                        direction = endpoint - center
+                        direction /= np.linalg.norm(direction)
+                        normal = np.array([-direction[1], direction[0], 0]) * 0.06
+                        for step in range(index + 1):
+                            tick = p + direction * (step - index / 2) * 0.08
+                            guides.add(Line(tick - normal, tick + normal, color=color, stroke_width=3))
+                return VGroup(guides, Dot(center, radius=0.055, color=FOREGROUND))
+
+            points = vertices(shear)
+            figure = outline(points)
+            extras = VGroup()
+            stage_times = spec["step_times"]
+            self.show(figure, min(0.45, stage_times[1] / 5 if len(stage_times) > 1 else duration / 5))
+            for index, stage in enumerate(spec["stages"]):
+                start = stage_times[index]
+                end = stage_times[index + 1] if index + 1 < len(stage_times) else duration
+                self.hold_until(start)
+                caption = ("두 쌍의 대변이 평행", "마주 보는 변의 길이가 같다",
+                           "60° + 120° = 180°", "두 대각선의 공통 중점",
+                           "모양이 달라져도 성질은 그대로")[stage]
+                explanation = self.label(caption, 28, canvas - 0.30, ACCENT).move_to(1.22 * DOWN)
+                if stage == 4:
+                    self.remove(extras)
+                    self.add(explanation)
+                    def deform(shape, alpha):
+                        offset = shear * math.cos(math.tau * alpha)
+                        current = vertices(offset)
+                        shape.become(outline(current))
+                        extras.become(VGroup(self.geometry_guides(current, parallelogram_marks(stage)), diagonals(current)))
+                    deform(figure, 0)
+                    self.add(extras)
+                    if animate and end - start > 0.32:
+                        self.play(UpdateFromAlphaFunc(figure, deform), run_time=(end - start) * 0.76, rate_func=smooth)
+                    continue
+                marks = self.geometry_guides(points, parallelogram_marks(stage))
+                if stage == 2:
+                    center = sum(points) / 4
+                    for i, point in enumerate(points):
+                        location = center + 1.17 * (point - center)
+                        marks.add(self.label("60°" if i % 2 == 0 else "120°", 23, 0.66).move_to(location))
+                elif stage == 3:
+                    marks.add(diagonals(points))
+                self.remove(extras)
+                extras = VGroup(marks, explanation)
+                self.show(extras, min(0.50, (end - start) / 4))
 
         def show_rearrangement(self, canvas):
             import shutil
