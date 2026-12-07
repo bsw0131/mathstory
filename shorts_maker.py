@@ -24,7 +24,7 @@ from urllib.request import Request, urlopen
 import uuid
 
 from shorts_timing import align_script, focus_frame, spoken_characters, transcribe_narration
-from shorts_math import VISUAL_NAMES, group_beats, math_visual
+from shorts_math import VISUAL_NAMES, group_beats, join_proof_lines, math_visual, step_frames
 
 
 FPS = 30
@@ -82,7 +82,7 @@ def script_lines(script):
 
 
 def planning_lines(script, video_format):
-    lines = script_lines(script)
+    lines = join_proof_lines(script_lines(script))
     if video_format == LONGFORM:
         # Long prose without punctuation still needs places to change scenes.
         return [part for line in lines for part in wrap_complete_sentence(line, width=7800)]
@@ -357,22 +357,39 @@ def write_headline(path, title, frames, *, media):
     path.write_text(SUBTITLE_STYLES + "\n".join(events) + "\n", encoding="utf-8")
 
 
-def write_subtitles(path, passage, frames, spoken_ranges=None):
-    cues = subtitle_cues(passage)
+def caption_schedule(cues, frames):
     if len(cues) > frames:
         raise ValueError("이 장면에 자막을 모두 표시하기에는 시간이 너무 짧습니다. 영상 길이를 늘려 주세요.")
     weights = [sum(caption_width(line) for line in cue) for cue, _ in cues]
     total = sum(weights)
     minimum = min(round(1.15 * FPS), frames // max(1, len(cues)))
     variable = frames - minimum * len(cues)
-    events = []
+    ranges = []
     start = 0
-    for index, (cue, size) in enumerate(cues):
+    for index in range(len(cues)):
         end = minimum * (index + 1) + round(variable * sum(weights[:index + 1]) / max(1, total))
-        if spoken_ranges is not None:
-            if spoken_ranges[index] is None:
-                continue
-            start, end = spoken_ranges[index]
+        ranges.append((start, end))
+        start = end
+    return ranges
+
+
+def silent_step_positions(passage, frames):
+    cues = subtitle_cues(passage)
+    result = []
+    for (lines, _), (start, end) in zip(cues, caption_schedule(cues, frames)):
+        count = len(spoken_characters(" ".join(lines)))
+        result.extend(round(start + (end - start) * i / count) for i in range(count))
+    return result
+
+
+def write_subtitles(path, passage, frames, spoken_ranges=None):
+    cues = subtitle_cues(passage)
+    ranges = caption_schedule(cues, frames) if spoken_ranges is None else spoken_ranges
+    events = []
+    for (cue, size), timing_range in zip(cues, ranges):
+        if timing_range is None:
+            continue
+        start, end = timing_range
         if end > start:
             timing = f"{subtitle_time(start)},{subtitle_time(end)},Caption,,0,0,0,,"
             half_width = round(max(caption_width(line) for line in cue) * size / CAPTION_FONT_SIZE / 2) + 22
@@ -387,7 +404,6 @@ def write_subtitles(path, passage, frames, spoken_ranges=None):
                 y = CAPTION_CENTER + round((row - (len(cue) - 1) / 2) * line_height)
                 tags = fr"{{\an5\pos(540,{y})\fs{size}\bord0\shad0\c&HFFFFFF&}}"
                 events.append(f"Dialogue: 1,{timing}" + tags + ass_text(line))
-        start = end
     path.write_text(SUBTITLE_STYLES + "\n".join(events) + "\n", encoding="utf-8")
 
 
@@ -530,8 +546,8 @@ def native_math_card(spec):
     if kind == "curve":
         return spec["title"], [spec["formula"], spec["segments"], spec["bound"]], "computed-curve"
     if kind in {"formula", "proof"}:
-        return spec["title"], spec["lines"], "steps" if len(spec["lines"]) > 1 else (
-            "single-formula" if kind == "formula" else "steps")
+        return spec["title"], spec["lines"], ("formula-steps" if kind == "formula" else "proof-steps") if len(spec["lines"]) > 1 else (
+            "single-formula" if kind == "formula" else "proof-steps")
     return spec["title"], wrap_complete_sentence(spec["lines"][0])
 
 
@@ -569,7 +585,7 @@ def pencil_outline(points, width, offset=0):
     return polygon(sides[0] + sides[1][::-1])
 
 
-def write_card(path, card, frames, motion, *, heading=None, focus_at=None):
+def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_positions=None):
     title, lines = card[:2]
     variant = card[2] if len(card) == 3 else None
     # Keep the reveal short so the completed card remains readable for most of the scene.
@@ -583,11 +599,12 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None):
     def draw(shape, color, *, start=0, end=frames, tags=""):
         emit(1, start, end, fr"{{\an7\pos(0,0)\p1\bord0\shad0\c&H{color}&{tags}}}" + shape)
 
-    def text(y, size, value, *, x=522, color=PAPER_WHITE, start=0, type_on=False, accent=None):
+    def text(y, size, value, *, x=522, color=PAPER_WHITE, start=0, end=frames, type_on=False, accent=None,
+             fade_out=0, settle=False):
         full = ass_text(value)
         size = min(size, int(size * 822 / max(822, caption_width(value) * size / CAPTION_FONT_SIZE)))
         tags = fr"{{\an5\pos({x},{y})\fs{size}\bord0\shad0\c&H{color}&}}"
-        duration = min(14, window // 2) if type_on and len(value) <= 26 else 0
+        duration = min(14, window // 2, max(0, (end - start) // 3)) if type_on and len(value) <= 26 else 0
         if duration:
             for step in range(duration):
                 count = math.ceil((step + 1) * len(full) / duration)
@@ -596,8 +613,9 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None):
         if accent and (offset := full.find(ass_text(accent))) >= 0:
             end = offset + len(ass_text(accent))
             full = full[:offset] + fr"{{\c&H{WARM_ORANGE}&}}" + full[offset:end] + fr"{{\c&H{color}&}}" + full[end:]
-        fade = r"{\fad(140,0)}" if window and not duration else ""
-        emit(2, start + duration, frames, tags + fade + full)
+        fade = fr"{{\fad({0 if duration else 140},{fade_out})}}" if window else ""
+        zoom = r"{\fscx96\fscy96\t(0,240,\fscx103\fscy103)\t(240,430,\fscx100\fscy100)}" if window and settle else ""
+        emit(2, start + duration, end, tags + fade + zoom + full)
 
     def trace(vertices, start, steps):
         points = pencil_points(vertices)
@@ -787,7 +805,23 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None):
         text(900, 148, lines[0], color=WARM_ORANGE, start=max(after_title, reveal_mark - window // 3), type_on=True)
         if len(lines) > 1:
             text(1060, 63, lines[1], color=MUTED_LABEL, start=reveal_mark)
-    elif variant in {"compare", "steps"}:
+    elif variant in {"steps", "formula-steps", "proof-steps"}:
+        starts = step_positions if step_positions and len(step_positions) == len(lines) else step_frames(frames, len(lines))
+        for index, (line, start, end) in enumerate(zip(lines, starts, [*starts[1:], frames])):
+            if end <= start:
+                continue
+            color = WARM_ORANGE if index == len(lines) - 1 else PAPER_WHITE
+            text(691, 40, f"{index + 1} / {len(lines)}", color=MUTED_LABEL, start=start, end=end)
+            if variant == "formula-steps":
+                text(855, 132, line, color=color, start=start, end=end,
+                     fade_out=120 if index < len(lines) - 1 else 0, settle=index == len(lines) - 1)
+            else:
+                rows = wrap_complete_sentence(line)
+                for row, value in enumerate(rows):
+                    y = 855 + round((row - (len(rows) - 1) / 2) * 110)
+                    text(y, 72, value, color=color, start=start, end=end,
+                         fade_out=120 if index < len(lines) - 1 else 0)
+    elif variant == "compare":
         if "키" in title:
             icon("lock")
         for index, line in enumerate(lines):
@@ -877,7 +911,7 @@ def landscape_overlays(path, kind, *, wide_card=False):
 
 
 def scene_filters(passage, frames, index, count, motion, captions, still=False, card=False, title=False,
-                  video_format=SHORTS):
+                  video_format=SHORTS, *, soft_transition=False):
     zoom_photo = motion and still and not card and frames >= 45
     target = "1920:1080" if video_format == LONGFORM else "1080:1920"
     size = ("2560:1440" if video_format == LONGFORM else "1440:2560") if zoom_photo else target
@@ -885,18 +919,19 @@ def scene_filters(passage, frames, index, count, motion, captions, still=False, 
                f"crop={size}", "setsar=1", "fps=30"]
     if card:
         filters.append(f"ass=card-{index:02d}.ass")
-    elif motion:
+    elif motion or soft_transition:
         if zoom_photo:
             eased = f"(1-cos(PI*min(on/{frames - 1},1)))/2"
             zoom_out = bool(re.search(r"전체|한눈|비교|마지막", passage)) or index % 2 == 1
             zoom = f"1.045-0.045*{eased}" if zoom_out else f"1+0.045*{eased}"
             filters.append(f"zoompan=z='{zoom}':x='(iw-iw/zoom)/2':y='(ih-ih/zoom)/2'"
                            f":d=1:s={target.replace(':', 'x')}:fps=30")
-        fade = min(4, frames // 5)
+        fade = min(5 if soft_transition else 4, frames // 5)
+        color = ":color=0x0C0E12" if soft_transition else ""
         if fade:
-            filters.append(f"fade=t=in:s=0:n={fade}")
+            filters.append(f"fade=t=in:s=0:n={fade}{color}")
             if index < count - 1 or still:
-                filters.append(f"fade=t=out:s={frames-fade}:n={fade}")
+                filters.append(f"fade=t=out:s={frames-fade}:n={fade}{color}")
     if captions and passage:
         filters.append(f"ass=caption-{index:02d}.ass")
     if title:
@@ -1240,10 +1275,13 @@ def render_math_clip(spec, folder, video_format, frames, motion, preference, rep
     else:
         engines = ("manim",)
     worker = Path(__file__).with_name("shorts_math_render.py")
+    sequential = bool(spec.get("step_times"))
+    if sequential and frames > 75 * FPS:
+        return None
     for engine in engines:
         if importlib.util.find_spec(engine) is None:
             continue
-        duration = min(2.65, frames / FPS) if motion else min(0.25, frames / FPS)
+        duration = frames / FPS if sequential else min(2.65 if motion else 0.25, frames / FPS)
         payload = {"engine": engine, "spec": spec, "horizontal": video_format == LONGFORM,
                    "duration": duration, "animate": motion}
         encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True)
@@ -1337,9 +1375,19 @@ def render(output, scenes, media, seconds, report, *,
                 fixed_source = overrides.get(scene_key)
                 card = scene_card(passage, script, edit) if (cards or edit.get("concept")) and not media and not fixed_source else None
                 math_clip = None
+                positions = None
                 if card:
                     spec = scene_math(passage, edit)
                     if spec:
+                        if spec["kind"] in {"formula", "proof"} and len(spec["lines"]) > 1:
+                            characters = timing.get("character_frames")
+                            if characters is None:
+                                characters = silent_step_positions(passage, frames)
+                            anchors = [focus_frame(passage, step, characters)
+                                       for step in spec["lines"]]
+                            positions = step_frames(frames, len(spec["lines"]), anchors)
+                            spec = {**spec, "step_times": [frame / FPS for frame in positions]}
+                            card = native_math_card(spec)
                         if edit.get("heading"):
                             spec = {**spec, "title": edit["heading"]}
                         math_clip = render_math_clip(spec, cache_dir or work, video_format, frames,
@@ -1390,7 +1438,7 @@ def render(output, scenes, media, seconds, report, *,
                 if card and not math_clip:
                     report(f"장면 {index + 1}/{len(scenes)} · 설명 카드")
                     write_card(work / f"card-{index:02d}.ass", card, frames, motion,
-                               heading=edit.get("heading"), focus_at=focus_at)
+                               heading=edit.get("heading"), focus_at=focus_at, step_positions=positions)
                 segment = f"scene-{index:02d}.mp4"
                 if captions and passage:
                     write_subtitles(work / f"caption-{index:02d}.ass", passage, frames, timing.get("ranges"))
@@ -1405,9 +1453,10 @@ def render(output, scenes, media, seconds, report, *,
                 still = not card and not split and source.suffix.lower() in STILL_SUFFIXES
                 video_filter = scene_filters(passage, frames, index, len(scenes),
                                              motion and not split and not math_clip, captions, still,
-                                             bool(card and not math_clip), bool(headline), video_format)
+                                             bool(card and not math_clip), bool(headline), video_format,
+                                             soft_transition=bool(math_clip and motion and frames >= 36))
                 if math_clip:
-                    delay = 0 if focus_at is None or not motion else max(0, (focus_at - 18) / FPS)
+                    delay = 0 if positions or focus_at is None or not motion else max(0, (focus_at - 18) / FPS)
                     delay = min(delay, max(0, frames / FPS - 1.6))
                     video_filter = (f"tpad=start_mode=clone:start_duration={delay:.3f}:stop_mode=clone:"
                                     f"stop_duration={frames / FPS:.3f}," + video_filter)
