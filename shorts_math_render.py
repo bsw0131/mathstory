@@ -7,6 +7,11 @@ import re
 import sys
 import tempfile
 import textwrap
+from contextlib import ExitStack
+from xml.etree import ElementTree
+
+from shorts_fonts import FAMILY, FONT_NAMES, find_font_directory
+from shorts_math import mathtext_formula
 
 
 BACKGROUND = "#0C0E12"
@@ -20,9 +25,11 @@ def render_manim(spec, output, horizontal, duration, animate):
     import numpy as np
     from manim import (
         Axes, Circle, Create, Dot, DOWN, FadeIn, Line, LaggedStart,
-        LEFT, MovingCameraScene, Polygon, Rectangle, RIGHT, Rotate, Text, Transform, UP, VGroup, VMobject,
-        FadeOut, smooth, tempconfig,
+        LEFT, MovingCameraScene, Polygon, Rectangle, RIGHT, Rotate, SVGMobject, Text, Transform, UP, VGroup, VMobject,
+        FadeOut, register_font, smooth, tempconfig,
     )
+    font_directory = find_font_directory()
+    family = FAMILY if font_directory else "Malgun Gothic"
 
     class MathScene(MovingCameraScene):
         def construct(self):
@@ -49,7 +56,7 @@ def render_manim(spec, output, horizontal, duration, animate):
                     self.play(LaggedStart(*[Create(curve) for curve in curves], lag_ratio=0.22), run_time=t * 1.3)
                 else:
                     self.add(curves)
-                self.show(self.label(spec["formula"], 38, canvas, ACCENT).move_to(1.52 * DOWN), t)
+                self.show(self.math_label(spec["formula"], 38, canvas, ACCENT, spec.get("latex")).move_to(1.52 * DOWN), t)
             elif kind == "geometry":
                 size = 1.04 if horizontal else 0.84
                 figure, marks = self.geometry(size)
@@ -64,7 +71,7 @@ def render_manim(spec, output, horizontal, duration, animate):
                               marks[1].animate.move_to(center + size / 2 * UP + 0.17 * RIGHT),
                               run_time=t * 0.65)
                 if spec.get("formula"):
-                    formula = self.label(spec["formula"], 40, canvas, ACCENT).move_to(1.25 * DOWN)
+                    formula = self.math_label(spec["formula"], 40, canvas, ACCENT).move_to(1.25 * DOWN)
                     if spec["formula"].startswith("A ="):
                         if animate:
                             self.play(figure.animate.set_fill(ACCENT, opacity=0.13), run_time=t * 0.5)
@@ -87,7 +94,9 @@ def render_manim(spec, output, horizontal, duration, animate):
                     if kind in {"proof", "definition"}:
                         value = "\n".join(textwrap.wrap(value, width=30 if horizontal else 20,
                                                         break_long_words=False, break_on_hyphens=False))
-                    label = self.label(value, 36 if kind == "formula" else 27, canvas, color).move_to(y * UP)
+                    latex = spec.get("latex_lines", [])
+                    label = (self.math_label(value, 58, canvas, color, latex[index] if index < len(latex) else None)
+                             if kind == "formula" else self.label(value, 27, canvas, color)).move_to(y * UP)
                     self.show(label, t / max(1, len(lines)) * 1.65)
             self.hold_until(duration)
 
@@ -109,7 +118,9 @@ def render_manim(spec, output, horizontal, duration, animate):
                 if not formula:
                     line = "\n".join(textwrap.wrap(line, width=28 if horizontal else 19,
                                                    break_long_words=False, break_on_hyphens=False))
-                target = self.label(line, 54 if formula else 37, canvas, color).move_to(0.23 * UP)
+                latex = spec.get("latex_lines", [])
+                target = (self.math_label(line, 56, canvas, color, latex[index] if index < len(latex) else None)
+                          if formula else self.label(line, 37, canvas, color)).move_to(0.23 * UP)
                 badge = self.label(f"{index + 1} / {len(lines)}", 22, canvas, GUIDE).move_to(1.30 * UP)
                 transition = min(0.38, max(0.09, (end - start) * 0.36))
                 if not animate or end - start < 0.15:
@@ -143,10 +154,32 @@ def render_manim(spec, output, horizontal, duration, animate):
         @staticmethod
         def label(value, size, width, color=FOREGROUND):
             value = re.sub(r"\^([23])", lambda m: {"2": "²", "3": "³"}[m[1]], value)
-            text = Text(value or " ", font="Malgun Gothic", font_size=size, color=color)
+            text = Text(value or " ", font=family, font_size=size, color=color)
             if text.width > width:
                 text.scale_to_fit_width(width)
             return text
+
+        def math_label(self, display, size, width, color, latex=None):
+            from matplotlib import rc_context
+            from matplotlib.font_manager import FontProperties
+            from matplotlib.mathtext import math_to_image
+
+            expression = latex or mathtext_formula(display)
+            try:
+                with tempfile.TemporaryDirectory(prefix="formula-", dir=output.parent) as directory:
+                    file = Path(directory) / "formula.svg"
+                    with rc_context({"text.usetex": False, "svg.fonttype": "path", "mathtext.fontset": "stix"}):
+                        math_to_image(f"${expression}$", file, prop=FontProperties(size=32, math_fontfamily="stix"),
+                                      format="svg", color=color)
+                    viewbox = ElementTree.parse(file).getroot().get("viewBox", "0 0 32 32")
+                    height = float(viewbox.split()[3])
+                    graphic = SVGMobject(str(file))
+                    graphic.scale_to_fit_height(min(1.48, max(0.19, height / 32 * (size / 55))))
+                    if graphic.width > width:
+                        graphic.scale_to_fit_width(width)
+                    return graphic
+            except (OSError, ValueError, IndexError):
+                return self.label(display, size, width, color)
 
         def geometry(self, size):
             placement = 0.38 * UP
@@ -184,7 +217,11 @@ def render_manim(spec, output, horizontal, duration, animate):
                    "frame_height": 8, "frame_width": 8 * width / height,
                    "background_color": BACKGROUND, "media_dir": scratch, "output_file": str(output),
                    "disable_caching": True, "verbosity": "ERROR", "progress_bar": "none"}
-        with tempconfig(options):
+        with ExitStack() as context:
+            if font_directory:
+                for name in FONT_NAMES:
+                    context.enter_context(register_font(str(font_directory / name)))
+            context.enter_context(tempconfig(options))
             MathScene().render()
 
 
@@ -194,9 +231,56 @@ def render_matplotlib(spec, output, horizontal, duration, animate):
     from matplotlib import pyplot as plt
     from matplotlib.animation import PillowWriter
     from matplotlib.font_manager import FontProperties
+    from matplotlib.mathtext import MathTextParser
 
     width, height = (960, 540) if horizontal else (540, 960)
     fig = plt.figure(figsize=(width / 100, height / 100), dpi=100, facecolor=BACKGROUND)
+    font_directory = find_font_directory()
+    font = FontProperties(fname=str(font_directory / FONT_NAMES[0])) if font_directory else None
+    fig.text(0.5, 0.77, spec["title"], ha="center", color=FOREGROUND, fontsize=18, fontproperties=font)
+    parser = MathTextParser("agg")
+    formula_font = FontProperties(size=32, math_fontfamily="stix")
+
+    def safe_formula(latex, display):
+        try:
+            parser.parse(f"${latex}$", prop=formula_font)
+            return f"${latex}$"
+        except ValueError:
+            return display
+
+    if spec["kind"] == "formula":
+        from PIL import Image
+
+        lines = spec["lines"]
+        latex = spec.get("latex_lines") or [mathtext_formula(line) for line in lines]
+        values = [safe_formula(code, display) for code, display in zip(latex, lines)]
+        steps = spec.get("step_times", [i * duration / len(values) for i in range(len(values))])
+        current = fig.text(0.5, 0.53, "", ha="center", va="center", color=ACCENT,
+                           fontproperties=formula_font)
+        images, holds = [], []
+        try:
+            for value, start, end in zip(values, steps, [*steps[1:], duration]):
+                length = end - start
+                if length <= 0:
+                    continue
+                current.set_text(value)
+                current.set_fontsize(32)
+                current.set_alpha(1)
+                fig.canvas.draw()
+                actual = current.get_window_extent().width
+                if actual > width * 0.86:
+                    current.set_fontsize(32 * width * 0.86 / actual)
+                stages = [(0.25, 0.05), (0.65, 0.07), (1, length - 0.12)] if animate and length >= 0.21 else [(1, length)]
+                for opacity, hold in stages:
+                    current.set_alpha(opacity)
+                    fig.canvas.draw()
+                    image = Image.frombytes("RGBA", (width, height), bytes(fig.canvas.buffer_rgba()))
+                    images.append(image.convert("RGB"))
+                    holds.append(max(10, round(hold * 1000)))
+            images[0].save(output, save_all=True, append_images=images[1:], duration=holds, loop=0)
+        finally:
+            plt.close(fig)
+        return
     axis = fig.add_axes([0.22 if horizontal else 0.14, 0.41, 0.56 if horizontal else 0.72, 0.26])
     axis.set_facecolor(BACKGROUND)
     axis.set_xlim(-3, 3)
@@ -206,9 +290,8 @@ def render_matplotlib(spec, output, horizontal, duration, animate):
     axis.tick_params(colors=GUIDE, labelsize=9)
     for spine in axis.spines.values():
         spine.set_color(GUIDE)
-    font = FontProperties(fname=str(Path("C:/Windows/Fonts/malgun.ttf"))) if Path("C:/Windows/Fonts/malgun.ttf").exists() else None
-    fig.text(0.5, 0.77, spec["title"], ha="center", color=FOREGROUND, fontsize=18, fontproperties=font)
-    fig.text(0.5, 0.333, spec["formula"], ha="center", color=ACCENT, fontsize=23, fontfamily="DejaVu Sans")
+    fig.text(0.5, 0.333, safe_formula(spec.get("latex") or mathtext_formula(spec["formula"]), spec["formula"]),
+             ha="center", color=ACCENT, fontsize=23, math_fontfamily="stix")
     artists = [axis.plot([], [], color=ACCENT, linewidth=3)[0] for _ in spec["segments"]]
     fps = 20
     total = max(2, round(duration * fps)) if animate else 2
