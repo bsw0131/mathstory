@@ -24,8 +24,9 @@ from urllib.request import Request, urlopen
 import uuid
 
 from shorts_timing import align_script, focus_frame, spoken_characters, transcribe_narration
-from shorts_math import LATEX_BLOCK, VISUAL_NAMES, group_beats, join_proof_lines, latex_caption, math_visual, step_frames
+from shorts_math import LATEX_BLOCK, VISUAL_NAMES, geometry_points_for, group_beats, join_proof_lines, latex_caption, math_visual, step_frames
 from shorts_fonts import FAMILY as TEXT_FAMILY, FONT_NAMES, find_font_directory
+from shorts_verify import MathVerificationError, math_sensitive, validate_text, validate_visual, verify_same_geometry, verify_same_graph
 
 
 FPS = 30
@@ -544,7 +545,7 @@ def native_math_card(spec):
         return None
     kind = spec["kind"]
     if kind == "geometry":
-        return spec["title"], [spec["formula"]], "geometry-" + spec["shape"]
+        return spec["title"], [spec["formula"], spec], "geometry-" + spec["shape"]
     if kind == "curve":
         return spec["title"], [spec["formula"], spec["segments"], spec["bound"]], "computed-curve"
     if kind in {"formula", "proof"}:
@@ -733,27 +734,31 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
             text(1082 + 83 * index, 66, line, start=reveal_mark)
     elif variant and variant.startswith("geometry-"):
         shape = variant.removeprefix("geometry-")
+        measures = lines[1].get("measurements", {})
         if shape == "circle":
             outline = [(522 + 160 * math.cos(a * math.tau / 64),
                         810 + 160 * math.sin(a * math.tau / 64)) for a in range(65)]
             draw(rectangle(522, 808, 682, 812), MUTED_LABEL, start=reveal_mark)
-            text(780, 39, "r", x=609, start=reveal_mark)
+            text(780, 39, measures.get("반지름", "r"), x=609, start=reveal_mark)
         elif shape == "rectangle":
-            outline = [(305, 685), (738, 685), (738, 925), (305, 925), (305, 685)]
-            text(959, 37, "w", start=reveal_mark)
-            text(800, 37, "h", x=270, start=reveal_mark)
+            outline = [(522 + x * 170, 795 - y * 170) for x, y in geometry_points_for(lines[1])]
+            outline.append(outline[0])
+            text(959, 37, measures.get("가로", "w"), start=reveal_mark)
+            text(800, 37, measures.get("세로", "h"), x=270, start=reveal_mark)
         else:
-            vertex = (302 if shape == "right" else 459, 676)
-            outline = [(302, 926), (742, 926), vertex, (302, 926)]
-            text(964, 38, "a" if shape == "right" else "b", start=reveal_mark)
+            # A uniform transformation preserves angles and relative lengths.
+            base, _, vertex = outline = [(522 + x * 175, 795 - y * 175) for x, y in geometry_points_for(lines[1])]
+            outline.append(base)
+            text(964, 38, measures.get("밑변", "a" if shape == "right" else "b"), start=reveal_mark)
             if shape == "right":
-                draw(rectangle(302, 893, 339, 898), MUTED_LABEL, start=reveal_mark)
-                draw(rectangle(335, 893, 340, 926), MUTED_LABEL, start=reveal_mark)
-                text(807, 38, "b", x=274, start=reveal_mark)
-                text(782, 38, "c", x=555, start=reveal_mark)
+                x, y = base
+                draw(rectangle(x, y - 33, x + 33, y - 29), MUTED_LABEL, start=reveal_mark)
+                draw(rectangle(x + 29, y - 33, x + 33, y), MUTED_LABEL, start=reveal_mark)
+                text(807, 38, measures.get("높이", "b"), x=274, start=reveal_mark)
+                text(782, 38, measures.get("빗변", "c"), x=555, start=reveal_mark)
             else:
-                draw(rectangle(vertex[0], 686, vertex[0] + 3, 926), MUTED_LABEL, start=reveal_mark)
-                text(807, 38, "h", x=vertex[0] + 25, start=reveal_mark)
+                draw(rectangle(vertex[0], vertex[1], vertex[0] + 3, base[1]), MUTED_LABEL, start=reveal_mark)
+                text(807, 38, measures.get("높이", "h"), x=vertex[0] + 25, start=reveal_mark)
         trace(outline, after_title, 18)
         if lines[0]:
             text(1139, 106, lines[0], color=WARM_ORANGE, start=reveal_mark, type_on=True)
@@ -877,11 +882,12 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
     path.write_text(SUBTITLE_STYLES + "\n".join(events) + "\n", encoding="utf-8")
 
 
-def landscape_overlays(path, kind, *, wide_card=False):
+def landscape_overlays(path, kind, *, wide_card=False, preserve_geometry=False):
     original = path.read_text(encoding="utf-8")
     rows = original.replace("PlayResX: 1080", "PlayResX: 1920").replace(
         "PlayResY: 1920", "PlayResY: 1080").splitlines()
-    scale_x = {"card": 1.28 if wide_card else 0.82, "caption": 0.73, "title": 1.05}[kind]
+    scale_x = {"card": 1080 / 1920 if preserve_geometry else 1.28 if wide_card else 0.82,
+               "caption": 0.73, "title": 1.05}[kind]
     anchor_x = 540 if kind == "caption" else 522
 
     def x_coord(x):
@@ -1333,11 +1339,46 @@ def scene_timeline(scenes, passages, edits, narration, video_format=SHORTS):
     return result
 
 
+def verify_project(script, scenes, passages, edits, media, overrides, title, cards, report):
+    report("렌더링 전 수학 검증 중")
+    try:
+        checked = validate_text(script)
+    except MathVerificationError as error:
+        raise MathVerificationError(f"대본의 수학 검증을 통과하지 못했습니다.\n\n{error}") from None
+    if title and math_sensitive(title):
+        try:
+            checked += validate_text(title, context=script)
+        except MathVerificationError as error:
+            raise MathVerificationError(f"상단 제목을 확인해 주세요.\n\n{error}") from None
+    for index, ((query, _), passage) in enumerate(zip(scenes, passages)):
+        key = (index, query, passage)
+        edit = edits.get(key, {})
+        try:
+            concept = edit.get("concept", "")
+            heading = edit.get("heading", "")
+            is_math = math_sensitive(passage + " " + concept + " " + heading)
+            if (media or overrides.get(key)) and is_math:
+                raise MathVerificationError("직접 지정한 사진·영상 속 수학 내용을 확인할 수 없습니다. "
+                                            "이 장면에서 파일 지정을 해제하면 검증된 수학 장면을 직접 그립니다.")
+            if concept or (heading and math_sensitive(heading)):
+                checked += validate_text("\n".join((passage, concept, heading)), context=script + "\n" + concept)
+            if cards or concept or is_math:
+                original = scene_math(passage, {})
+                generated = scene_math(passage, edit) or original
+                checked += validate_visual(generated)
+                if concept and original and generated and original["kind"] == generated["kind"] == "curve":
+                    verify_same_graph(original, generated)
+                if concept and original and generated and original["kind"] == generated["kind"] == "geometry":
+                    verify_same_geometry(original, generated)
+        except MathVerificationError as error:
+            raise MathVerificationError(f"장면 {index + 1}의 수학 검증을 통과하지 못했습니다.\n\n{error}") from None
+    report(f"수학 검증 통과 · 수식·관계 {checked}건")
+
+
 def render(output, scenes, media, seconds, report, *,
            script="", motion=False, captions=False, cards=False, overrides=None, pixabay_key="",
            title=None, edits=None, narration=None, include_voice=True, preview_index=None,
            asset_cache=None, cache_dir=None, video_format=SHORTS, math_engine=MATH_ENGINES[0]):
-    executable = find_ffmpeg()
     output = output.resolve()
     temp_output = output.with_name(f".shorts-{uuid.uuid4().hex}.mp4")
     sources = []
@@ -1353,6 +1394,8 @@ def render(output, scenes, media, seconds, report, *,
     timeline = scene_timeline(scenes, passages, edits, narration, video_format)
     if preview_index is not None and not 0 <= preview_index < len(scenes):
         raise ValueError("미리 볼 장면을 선택해 주세요.")
+    verify_project(script, scenes, passages, edits, media, overrides, headline, cards, report)
+    executable = find_ffmpeg()
     search_results = {}
     try:
         workspace = tempfile.TemporaryDirectory(prefix=".shorts-work-", dir=output.parent)
@@ -1384,7 +1427,10 @@ def render(output, scenes, media, seconds, report, *,
                                            [round(i * frames / max(1, len(characters))) for i in range(len(characters))])
                 report(f"장면 {index + 1}/{len(scenes)} 처리 중" + (f" · {query}" if query else ""))
                 fixed_source = overrides.get(scene_key)
-                card = scene_card(passage, script, edit) if (cards or edit.get("concept")) and not media and not fixed_source else None
+                use_verified_card = cards or edit.get("concept") or math_sensitive(passage)
+                card = scene_card(passage, script, edit) if use_verified_card and not media and not fixed_source else None
+                if math_sensitive(passage) and not card:
+                    card = fallback_card(passage, query, script)
                 math_clip = None
                 positions = None
                 if card:
@@ -1462,7 +1508,9 @@ def render(output, scenes, media, seconds, report, *,
                             overlay.write_text(overlay.read_text(encoding="utf-8").replace(
                                 "Style: Caption,Malgun Gothic,", f"Style: Caption,{TEXT_FAMILY},"), encoding="utf-8")
                         if video_format == LONGFORM:
-                            landscape_overlays(overlay, kind, wide_card=bool(card and len(card) == 3))
+                            landscape_overlays(overlay, kind, wide_card=bool(card and len(card) == 3),
+                                               preserve_geometry=bool(card and len(card) == 3 and
+                                                                      card[2].startswith("geometry-")))
                 split = fixed_source and len(paths) > 1
                 still = not card and not split and source.suffix.lower() in STILL_SUFFIXES
                 video_filter = scene_filters(passage, frames, index, len(scenes),
@@ -1606,6 +1654,7 @@ class App:
         ttk.Checkbutton(voice, text="MP4에 음성 포함", variable=self.include_voice).pack(side="left")
         self.voice_label = ttk.Label(voice, text="선택 사항")
         self.voice_label.pack(side="left", padx=8)
+        ttk.Button(voice, text="수학 검증", command=self.check_project_math).pack(side="right")
         self.status = ttk.Label(form, text="")
         self.status.pack(anchor="w", pady=(12, 0))
         self.restore_draft()
@@ -2085,6 +2134,44 @@ class App:
                 "title": self.top_title.get().strip(), "edits": dict(self.edits),
                 "narration": self.narration, "include_voice": self.include_voice.get(),
                 "video_format": self.video_format.get(), "math_engine": self.math_engine.get()}
+
+    def check_project_math(self):
+        if self.busy:
+            return
+        try:
+            script, seconds = self.inputs()
+            if self.pending_plan is not None:
+                self.update_plan()
+            mode = self.video_format.get()
+            raw = self.plan.get("1.0", "end-1c").strip()
+            media = tuple(self.media)
+            scenes = [("", 1) for _ in media] if media else read_plan(raw or automatic_plan(script, seconds, mode), seconds)
+            passages = scene_texts(script, len(scenes), mode)
+            edits, overrides = dict(self.edits), dict(self.overrides)
+            title = video_headline(script, self.top_title.get())
+            cards = self.cards.get()
+        except ValueError as error:
+            messagebox.showerror("수학 검증", str(error), parent=self.root)
+            return
+        self.busy = True
+        self.status.config(text="수학 검증 중")
+
+        def done(ok, text):
+            self.busy = False
+            self.status.config(text="수학 검증 통과" if ok else "수학 검증 실패")
+            dialog = messagebox.showinfo if ok else messagebox.showerror
+            dialog("수학 검증", text, parent=self.root)
+
+        def worker():
+            status = []
+            try:
+                verify_project(script, scenes, passages, edits, media, overrides, title, cards, status.append)
+            except Exception as error:
+                self.root.after(0, done, False, str(error))
+            else:
+                self.root.after(0, done, True, status[-1])
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def start(self):
         if self.busy:
