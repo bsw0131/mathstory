@@ -136,12 +136,14 @@ def geometry_mark_paths(points, marks):
         flip = -1 if (center[0] - mx) * -uy + (center[1] - my) * ux < 0 else 1
         fraction = 0.69 if kind == "parallel" else 0.40
         strokes = count + 1 if kind == "equal" else count
+        arrow_direction = -1 if dx < 0 or (dx == 0 and dy < 0) else 1
         for j in range(strokes):
             def local(along, inward):
                 offset = length * fraction + (j - (strokes - 1) / 2) * size * 1.05 + along * size
                 return b[0] + ux * offset - uy * inward * size * flip, b[1] + uy * offset + ux * inward * size * flip
             path = ([local(0, -0.60), local(0, 0.60)] if kind == "equal" else
-                    [local(-0.55, 0.35), local(0.12, 0.85), local(-0.55, 1.35)])
+                    [local(-0.55 * arrow_direction, 0.35), local(0.12 * arrow_direction, 0.85),
+                     local(-0.55 * arrow_direction, 1.35)])
             paths.append((kind, path))
     return paths
 
