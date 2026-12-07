@@ -1,6 +1,7 @@
 """Classify math narration and turn recognized objects into bounded drawing data."""
 
 import ast
+from fractions import Fraction
 import math
 import operator
 import re
@@ -30,6 +31,8 @@ def geometry_data(text):
 
 def geometry_points_for(spec):
     shape = spec["shape"]
+    if spec.get("square"):
+        return ((-0.9, -0.9), (0.9, -0.9), (0.9, 0.9), (-0.9, 0.9))
     original = GEOMETRY_POINTS[shape]
     records = spec.get("measurements", {})
     names = ("가로", "세로") if shape == "rectangle" else ("밑변", "높이")
@@ -44,6 +47,102 @@ def geometry_points_for(spec):
     return tuple(
         (((x - x_min) / (x_max - x_min) - 0.5) * width * scale,
          ((y - y_min) / (y_max - y_min) - 0.5) * height * scale) for x, y in original)
+
+
+def geometry_marks(points, narration):
+    """Select requested relations using exact coordinates, independently of display scaling."""
+    points = [tuple(map(Fraction, map(str, point))) for point in points]
+    edges = [(x2 - x, y2 - y) for (x, y), (x2, y2) in zip(points, points[1:] + points[:1])]
+    lengths = [x*x + y*y for x, y in edges]
+    if not edges or not all(lengths):
+        return []
+    marks = []
+    right = bool(re.search(r"직각|수직|정사각형|직사각형", narration))
+    angles = bool(re.search(r"각도|내각|각의 크기|예각|둔각", narration))
+    acute_only = "예각" in narration and not re.search(r"둔각|내각|각도|각의 크기", narration)
+    obtuse_only = "둔각" in narration and not re.search(r"예각|내각|각도|각의 크기", narration)
+    for i, (x, y) in enumerate(edges):
+        u, v = edges[i - 1]
+        dot = -x*u - y*v
+        if right and dot == 0:
+            marks.append(("right", i, 1))
+        elif angles and x*v != y*u:
+            if (not acute_only or dot > 0) and (not obtuse_only or dot < 0):
+                marks.append(("angle", i, 1))
+    if re.search(r"같은 길이|길이가 같|길이는 같|네 변.*같|등변|정사각형", narration):
+        count = 0
+        for length in dict.fromkeys(lengths):
+            equal = [i for i, value in enumerate(lengths) if value == length]
+            if len(equal) > 1:
+                count += 1
+                marks.extend(("equal", i, count) for i in equal)
+    if "평행" in narration:
+        remaining = set(range(len(edges)))
+        count = 0
+        for i, (x, y) in enumerate(edges):
+            if i not in remaining:
+                continue
+            parallel = [j for j in sorted(remaining) if x*edges[j][1] == y*edges[j][0]]
+            remaining.difference_update(parallel)
+            if len(parallel) > 1:
+                count += 1
+                marks.extend(("parallel", j, count) for j in parallel)
+    if len(points) == 3 and "빗변" in narration:
+        for i, (x, y) in enumerate(edges):
+            u, v = edges[i - 1]
+            if x*u + y*v == 0:
+                marks.append(("highlight", (i + 1) % 3, 1))
+    if len(points) == 3 and "높이" in narration and edges[0][1] == 0:
+        foot = (points[2][0], points[0][1])
+        if min(points[0][0], points[1][0]) <= foot[0] <= max(points[0][0], points[1][0]):
+            marks.append(("altitude", 2, 1))
+    return marks
+
+
+def geometry_mark_paths(points, marks):
+    """Return small strokes in display coordinates, using either screen orientation."""
+    paths = []
+    center = tuple(sum(pair) / len(points) for pair in zip(*points))
+    for kind, i, count in marks:
+        a, b, c = points[i - 1], points[i], points[(i + 1) % len(points)]
+        if kind == "highlight":
+            paths.append((kind, [b, c]))
+            continue
+        if kind == "altitude":
+            y = points[0][1]
+            sign = 1 if b[1] > y else -1
+            size = abs(b[1] - y) * 0.12
+            paths.append((kind, [(b[0], y + sign * size), b]))
+            paths.append((kind, [(b[0] - size / 2, y + sign * size), (b[0], y),
+                                 (b[0] + size / 2, y + sign * size)]))
+            continue
+        if kind in {"angle", "right"}:
+            u, v = [(p[0] - b[0], p[1] - b[1]) for p in (a, c)]
+            radius = 0.14 * min(math.hypot(*u), math.hypot(*v))
+            lo, hi = math.atan2(u[1], u[0]), math.atan2(v[1], v[0])
+            turn = (hi - lo + math.pi) % math.tau - math.pi
+            def radial(angle):
+                return b[0] + radius * math.cos(angle), b[1] + radius * math.sin(angle)
+            first, last = radial(lo), radial(lo + turn)
+            path = ([first, (first[0] + last[0] - b[0], first[1] + last[1] - b[1]), last]
+                    if kind == "right" else [radial(lo + turn * j / 16) for j in range(17)])
+            paths.append((kind, path))
+            continue
+        dx, dy = c[0] - b[0], c[1] - b[1]
+        length = math.hypot(dx, dy)
+        size = min(length, *(math.dist(p, q) for p, q in zip(points, points[1:] + points[:1]))) * 0.065
+        ux, uy = dx / length, dy / length
+        mx, my = (b[0] + c[0]) / 2, (b[1] + c[1]) / 2
+        flip = -1 if (center[0] - mx) * -uy + (center[1] - my) * ux < 0 else 1
+        fraction = 0.69 if kind == "parallel" else 0.40
+        for j in range(count):
+            def local(along, inward):
+                offset = length * fraction + (j - (count - 1) / 2) * size * 1.4 + along * size
+                return b[0] + ux * offset - uy * inward * size * flip, b[1] + uy * offset + ux * inward * size * flip
+            path = ([local(-0.24, 0.15), local(0.3, 1.25)] if kind == "equal" else
+                    [local(-0.55, 0.35), local(0.12, 0.85), local(-0.55, 1.35)])
+            paths.append((kind, path))
+    return paths
 LATEX_BLOCK = re.compile(
     r"(?<!\\)\$\$(?P<display>.*?)\$\$|(?<!\\)\$(?P<inline>[^$\n]+?)\$"
     r"|\\\[(?P<bracket>.*?)\\\]|\\\((?P<paren>.*?)\\\)", re.DOTALL)
@@ -211,11 +310,17 @@ def math_visual(text):
         return {"kind": "geometry", "title": "원의 넓이" if "넓이" in text else "원과 반지름",
                 "shape": "circle", "formula": formula, "labels": ["r"], "measurements": geometry_data(text),
                 "rotate_radius": bool(re.search(r"반지름.*(?:움직|회전|돌)", text))}
-    if "직사각형" in text and re.search(r"넓이|가로|세로", text):
+    if "정사각형" in text:
+        side = re.search(r"(?:한\s*변|변\s*하나)(?:의\s*길이)?\s*(?:가|는|이|은)?\s*(\d+(?:\.\d+)?)", text)
+        return {"kind": "geometry", "title": "정사각형", "shape": "rectangle",
+                "formula": "", "labels": ["a", "a"],
+                "measurements": {"가로": side[1], "세로": side[1]} if side else {},
+                "square": True}
+    if "직사각형" in text and re.search(r"넓이|가로|세로|평행|수직|직각|각도|같은 길이", text):
         return {"kind": "geometry", "title": "직사각형의 넓이", "shape": "rectangle",
                 "formula": "A = w × h" if "넓이" in text else "", "labels": ["w", "h"],
                 "measurements": geometry_data(text)}
-    if re.search(r"삼각형", text) and re.search(r"밑변|높이|넓이", text):
+    if re.search(r"삼각형", text) and re.search(r"밑변|높이|넓이|각도|내각|예각|둔각", text):
         return {"kind": "geometry", "title": "삼각형의 넓이", "shape": "triangle",
                 "formula": "A = bh / 2" if "넓이" in text else "", "labels": ["b", "h"],
                 "measurements": geometry_data(text)}
