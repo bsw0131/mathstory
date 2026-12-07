@@ -259,8 +259,17 @@ def render_manim(spec, output, horizontal, duration, animate):
                     line = "\n".join(textwrap.wrap(line, width=28 if horizontal else 19,
                                                    break_long_words=False, break_on_hyphens=False))
                 latex = spec.get("latex_lines", [])
-                target = (self.math_label(line, 56, canvas, color, latex[index] if index < len(latex) else None)
-                          if formula else self.label(line, 37, canvas, color)).move_to(0.23 * UP)
+                operations = spec.get("operation_pieces", [])
+                pieces = operations[index] if index < len(operations) else ()
+                if pieces:
+                    target = VGroup(*(self.math_label(part, 46, canvas, ACCENT if i in (1, 4) else FOREGROUND, part)
+                                      for i, part in enumerate(pieces))).arrange(RIGHT, buff=0.075)
+                    if target.width > canvas - 0.30:
+                        target.scale_to_fit_width(canvas - 0.30)
+                else:
+                    target = (self.math_label(line, 56, canvas - 0.30, color, latex[index] if index < len(latex) else None)
+                              if formula else self.label(line, 37, canvas, color))
+                target.move_to(0.23 * UP)
                 heading = headings[index] if index < len(headings) else ""
                 next_label = self.label(heading, 22, canvas, GUIDE).move_to(1.30 * UP) if heading else None
                 show_label = [FadeIn(next_label)] if next_label is not None else []
