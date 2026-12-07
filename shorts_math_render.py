@@ -249,7 +249,8 @@ def render_manim(spec, output, horizontal, duration, animate):
             starts = spec.get("step_times", [i * duration / len(lines) for i in range(len(lines))])
             ends = [*starts[1:], duration]
             formula = spec["kind"] == "formula"
-            current = counter = None
+            current = label = None
+            headings = spec.get("headings", [])
             for index, (line, start, end) in enumerate(zip(lines, starts, ends)):
                 self.hold_until(start)
                 final = index == len(lines) - 1
@@ -260,31 +261,32 @@ def render_manim(spec, output, horizontal, duration, animate):
                 latex = spec.get("latex_lines", [])
                 target = (self.math_label(line, 56, canvas, color, latex[index] if index < len(latex) else None)
                           if formula else self.label(line, 37, canvas, color)).move_to(0.23 * UP)
-                headings = spec.get("headings")
-                heading = headings[index] if headings else f"{index + 1} / {len(lines)}"
-                badge = self.label(heading, 22, canvas, GUIDE).move_to(1.30 * UP)
+                heading = headings[index] if index < len(headings) else ""
+                next_label = self.label(heading, 22, canvas, GUIDE).move_to(1.30 * UP) if heading else None
+                show_label = [FadeIn(next_label)] if next_label is not None else []
+                hide_label = [FadeOut(label)] if label is not None else []
                 transition = min(0.38, max(0.09, (end - start) * 0.36))
                 if not animate or end - start < 0.15:
-                    if current is not None:
-                        self.remove(current, counter)
-                    self.add(target, badge)
-                    current, counter = target, badge
+                    self.remove(*(item for item in (current, label) if item is not None))
+                    self.add(*(item for item in (target, next_label) if item is not None))
+                    current = target
                 elif current is None:
-                    self.play(FadeIn(target, shift=0.05 * UP), FadeIn(badge), run_time=transition,
+                    self.play(FadeIn(target, shift=0.05 * UP), *show_label, run_time=transition,
                               rate_func=smooth)
-                    current, counter = target, badge
+                    current = target
                 elif formula:
-                    actions = [Transform(current, target), Transform(counter, badge)]
+                    actions = [Transform(current, target), *hide_label, *show_label]
                     if final:
                         actions.append(self.camera.frame.animate.scale(0.94).shift(0.10 * DOWN))
                     self.play(*actions, run_time=transition, rate_func=smooth)
                 else:
-                    self.play(FadeOut(current), FadeOut(counter), run_time=transition * 0.42, rate_func=smooth)
-                    actions = [FadeIn(target, shift=0.04 * UP), FadeIn(badge)]
+                    self.play(FadeOut(current), *hide_label, run_time=transition * 0.42, rate_func=smooth)
+                    actions = [FadeIn(target, shift=0.04 * UP), *show_label]
                     if final:
                         actions.append(self.camera.frame.animate.scale(0.96).shift(0.08 * DOWN))
                     self.play(*actions, run_time=transition * 0.58, rate_func=smooth)
-                    current, counter = target, badge
+                    current = target
+                label = next_label
 
         def show(self, item, duration):
             if animate:
