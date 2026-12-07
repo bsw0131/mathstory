@@ -782,6 +782,7 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
             text(1210, 78, formula, start=window)
         else:
             equations = lines["equations"]
+            text(650, 43, f'a + b = {lines["side"]}   ·   c² = {lines["area"]}', color=PAPER_WHITE)
             for i, row in enumerate(equations):
                 start, end = i * frames // len(equations), (i + 1) * frames // len(equations)
                 text(745, 45, row["heading"], color=MUTED_LABEL, start=start, end=end)
