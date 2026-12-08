@@ -911,7 +911,7 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
                                    for a, b in zip(history, history[1:]) if a != b]
                         draw(" ".join(outline), MUTED_LABEL, start=start, end=end,
                              tags=fr"\alpha&H{round(255*(1-opacity)):02X}&")
-                        text(top-40, 32, "이전 표본 분포", color=MUTED_LABEL,
+                        text(top+36, 32, "이전 표본 분포", x=806, color=MUTED_LABEL,
                              start=start, end=end, fade_in=False)
                     for x, value in values:
                         px, py = point(x, value)
