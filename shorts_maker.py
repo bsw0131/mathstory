@@ -28,7 +28,7 @@ from shorts_math import LATEX_BLOCK, VISUAL_NAMES, geometry_mark_paths, geometry
 from shorts_fonts import FAMILY as TEXT_FAMILY, FONT_NAMES, find_font_directory
 from shorts_verify import MathVerificationError, math_sensitive, validate_text, validate_visual, verify_same_geometry, verify_same_graph
 from shorts_repair import monte_carlo_points, repair_script
-from shorts_statistics import PACE_OPTIONS, chart_frame, paced_phase, previous_histogram, progressive_count, running_frame
+from shorts_statistics import PACE_OPTIONS, chart_frame, paced_phase, previous_histogram, progressive_count, running_frame, sample_example_frame
 from shorts_engine_tools import geogebra_commands, render_engines, rsa_visual, solved_equation
 
 
@@ -762,7 +762,8 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
         draw(rectangle(left, top, left + 6, bottom), WARM_ORANGE)
     else:
         headline_y = 525
-    if heading or title:
+    sample_card = variant == "statistics" and bool(lines["stages"][lines["stage"]].get("sample_example"))
+    if (heading or title) and not sample_card:
         text(headline_y, 72 if compact else 67, heading or title,
              fade_in=variant not in {"statistics", "monte-carlo-pi", "parallelogram", "rearrangement"})
 
@@ -824,7 +825,7 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
         stage = lines["stages"][lines["stage"]]
         xmin, xmax = lines["x"]
         ymin, ymax = lines["y"]
-        left, right, top, bottom = 147, 897, 630, 1120
+        left, right, top, bottom = 147, 897, 605, 1065
 
         def point(x, y):
             return (left + (x-xmin) / (xmax-xmin) * (right-left),
@@ -858,6 +859,13 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
                 start, end = i*frames//steps, (i+1)*frames//steps
                 phase = speech_phase(speech, start/FPS, max(1, frames-1)/FPS)
                 values, label = chart_frame(lines, lines["stage"], phase, motion)
+                example, average = sample_example_frame(stage, phase, motion)
+                for j, number in enumerate(example):
+                    x = 282 + j*120
+                    draw(rectangle(x-52, 422, x+52, 505), "5B4121", start=start, end=end)
+                    text(463, 45, number, x=x, start=start, end=end, fade_in=False)
+                if average:
+                    text(552, 47, average, color=WARM_ORANGE, start=start, end=end, fade_in=False)
                 if lines["view"] == "bars":
                     shapes = []
                     history, opacity = previous_histogram(lines, lines["stage"], phase, motion)
