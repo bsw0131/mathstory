@@ -257,6 +257,11 @@ def chart_frame(spec, index, phase, animate=True):
     """Use observed histogram checkpoints or reveal verified values without interpolation."""
     stage = spec["stages"][index]
     phase = paced_phase(spec, index, phase)
+    if stage.get("spread_models"):
+        models = stage["spread_models"]
+        i = min(len(models)-1, int(phase*len(models))) if animate else len(models)-1
+        model = models[i]
+        return model["points"], f'n = {model["n"]}  ·  표본평균의 표준편차 ≈ {model["sd"]:.3f}'
     if stage.get("show_immediately"):
         return stage["points"], stage["caption"]
     if "series_counts" in stage:
@@ -264,7 +269,7 @@ def chart_frame(spec, index, phase, animate=True):
         desired = progressive_count(0, sizes[-1], phase, animate)
         slot = max(0, bisect_right(sizes, desired)-1)
         points = stage["series_histograms"][slot] if sizes[slot] >= 12 else []
-        return points, f'{stage["sample_label"]} · 표본평균 {sizes[slot]:,}개'
+        return points, f'{stage["sample_label"]} 고정  ·  N = {sizes[slot]:,}회'
     points = stage["points"]
     count = progressive_count(len(points) if index else 0, len(points), phase, animate)
     return points[:count], stage["caption"]
@@ -278,7 +283,10 @@ def previous_histogram(spec, index, phase, animate=True):
     count = progressive_count(0, stage["series_counts"][-1], paced_phase(spec, index, phase))
     if count >= 120:
         return (), 0
-    return spec["stages"][index-1]["points"], 0.48 * (1 - max(0, count-12)/108)
+    prior = spec["stages"][index-1]
+    if prior.get("spread_axis"):
+        prior = spec["stages"][index-2]
+    return prior["points"], 0.48 * (1 - max(0, count-12)/108)
 
 
 def sample_example_frame(stage, phase, animate=True):
@@ -321,7 +329,7 @@ def clt_experiment():
                 "이제 숫자 다섯 개를 더합니다. 그 합을 숫자의 개수인 5로 나누면, 평균 하나가 나옵니다. 화면의 숫자는 소수 둘째 자리까지 표시했습니다.",
             ))
         stages.append({"points": graphs[-1], "series_counts": counts, "series_histograms": graphs,
-                       "sample_label": f"표본 크기 {n}", "initial_observations": standardized[:12],
+                       "sample_label": f"n = {n}", "initial_observations": standardized[:12],
                        "caption": f"표본 크기 {n} · 표본평균 2,000개"})
         narration.append(
             f"평균과 표준편차가 모두 1인 지수분포에서 크기 {n}인 표본을 이천 번 뽑습니다. "
@@ -337,9 +345,36 @@ def clt_experiment():
     narration[0] = ("가로축은 뽑힌 숫자입니다. 왼쪽 막대가 높은 건 작은 숫자가 자주 나온다는 뜻입니다. "
                     "오른쪽으로 낮은 막대가 길게 이어지는 건 큰 숫자가 드물게 나오기 때문입니다.")
     narration[-2] = ("이 과정을 반복합니다. 다섯 개를 뽑을 때마다 평균 하나씩 기록하면 새로운 그래프가 생깁니다. "
-                     "이제 그래프의 중심과 퍼짐을 맞춰 모양을 비교합니다.")
+                     "한 번에 뽑는 수는 다섯 개로 고정합니다. 반복 횟수만 늘리면 히스토그램의 모양이 더 또렷해집니다.")
     narration[-1] = ("이번에는 한 번에 서른 개를 뽑습니다. 반복해서 구한 평균들의 그래프가 종 모양에 더 가까워집니다. "
                      "처음 뽑은 숫자의 분포는 그대로입니다.")
+    models = []
+    for n in range(5, 31):
+        # An average of n independent Exp(1) variables is Gamma(shape=n, rate=n).
+        points = [(0, 0)]
+        points.extend((x, math.exp(n*math.log(n)+(n-1)*math.log(x)-n*x-math.lgamma(n)))
+                      for x in (i/80 for i in range(1, 193)))
+        models.append({"n": n, "sd": 1/math.sqrt(n), "points": points})
+    try:
+        from scipy.stats import gamma
+    except ImportError:
+        pass
+    else:
+        for model in models:
+            n = model["n"]
+            distribution = gamma(n, scale=1/n)
+            if not (math.isclose(distribution.mean(), 1) and math.isclose(distribution.var(), 1/n)
+                    and all(math.isclose(y, float(distribution.pdf(x)), abs_tol=1e-10)
+                            for x, y in model["points"])):
+                raise ArithmeticError("표본평균의 이론 분포 검산에 실패했습니다.")
+    stages.insert(-1, {"points": models[0]["points"], "spread_models": models, "caption": "한 번에 뽑는 수 n",
+                       "spread_range": [[0, 2.4], [0, 2.6]],
+                       "spread_axis": True, "show_immediately": True, "show_reference": False})
+    root_five = math.sqrt(5)
+    stages[-3]["reference_curve"] = [((x-1)*root_five, y/root_five) for x,y in models[0]["points"]]
+    stages[-3]["reference_name"] = "n = 5의 이론 분포"
+    narration.insert(-1, "이제 한 번에 뽑는 수, 즉 표본 크기 n을 다섯에서 서른으로 늘립니다. "
+                    "같은 가로 눈금에서 보니 평균들이 1 근처로 더 모여, 분포가 좁아집니다.")
     return {"view": "bars", "x": [-4, 4], "y": [0, max(1.2, peak*1.07)], "curve": curve,
             "axis_label": "표준화한 표본평균", "stages": stages, "engine": engine}, narration
 
