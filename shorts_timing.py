@@ -15,15 +15,92 @@ def spoken_characters(text):
     return "".join(char for char in normalized if char.isalnum())
 
 
+def narrated_stage_passages(script, planned):
+    """Map verified visual stages onto contiguous excerpts of the original narration."""
+    chunks = [part.strip() for part in re.split(r"(?<=[.!?。])\s+|\n+|(?<=[,，])\s+", script) if part.strip()]
+    if len(chunks) < len(planned):
+        chunks = script.split()
+    if not chunks or len(planned) == 1:
+        return [script] if planned else []
+    if len(chunks) < len(planned):
+        return [*chunks, *([""] * (len(planned)-len(chunks)))]
+    weights = [max(1, len(spoken_characters(text))) for text in chunks]
+    targets = [max(1, len(spoken_characters(text))) for text in planned]
+    prefixes = [0]
+    for weight in weights:
+        prefixes.append(prefixes[-1] + weight)
+    total = sum(targets)
+
+    def features(text):
+        words = re.findall(r"[가-힣A-Za-z]{2,}|\d+(?:[,.]\d+)*", text)
+        return {re.sub(r"(?:에서는|으로|에서|까지|입니다|은|는|이|가|을|를)$", "", word).replace(",", "")
+                for word in words}
+
+    def milestones(text):
+        terms = re.findall(r"(\d[\d,]*|백|천|만)\s*(?:번|회|개)", text)
+        return {{"백": "100", "천": "1000", "만": "10000"}.get(term, term.replace(",", "")) for term in terms}
+
+    result, cursor, consumed = [], 0, 0
+    for index, weight in enumerate(targets[:-1]):
+        consumed += weight
+        expected = consumed / total
+        current, upcoming = features(planned[index]), features(planned[index+1])
+        next_counts = milestones(planned[index+1]) - milestones(planned[index])
+        maximum = len(chunks) - (len(planned)-index-1)
+        def score(cut):
+            here, there = features(chunks[cut-1]), features(chunks[cut])
+            overlap = (len(here & current) + len(there & upcoming)) - (len(here & upcoming) + len(there & current))
+            cue = bool(next_counts & milestones(chunks[cut]))
+            return abs(prefixes[cut] / prefixes[-1] - expected) - 0.022 * max(-3, min(3, overlap)) - 0.30 * cue
+        cut = min(range(cursor+1, maximum+1), key=score)
+        result.append(" ".join(chunks[cursor:cut]))
+        cursor = cut
+    result.append(" ".join(chunks[cursor:]))
+    return result
+
+
+def speech_phase(windows, elapsed, duration):
+    """Advance during speech and hold through longer gaps."""
+    if not windows:
+        return min(1, max(0, elapsed / max(0.001, duration)))
+    available = sum(end-start for start, end in windows)
+    voiced = sum(max(0, min(elapsed, end)-start) for start, end in windows)
+    return min(1, voiced / available) if available else 0
+
+
+def stage_speech_phase(spec, index, elapsed, duration):
+    clock = spec.get("speech_windows", ())
+    return speech_phase(clock[index] if index < len(clock) else (), elapsed, duration)
+
+
+def speech_markers(windows, count, fps):
+    """Place unanchored reveals across voiced time, rather than during pauses."""
+    if not windows:
+        return [None] * count
+    length = sum(end-start for start, end in windows)
+    result = []
+    for index in range(count):
+        budget = index * length / count
+        for start, end in windows:
+            if budget <= end-start:
+                result.append(round((start+budget)*fps))
+                break
+            budget -= end-start
+        if len(result) <= index:
+            result.append(round(windows[-1][1]*fps))
+    return result
+
+
 def align_script(cues, timings, duration, fps=30):
     lengths = [[len(spoken_characters(cue)) for cue in scene] for scene in cues]
     script = "".join(spoken_characters(cue) for scene in cues for cue in scene)
-    recognized, samples = [], []
+    recognized, samples, sample_ends = [], [], []
     for text, start, end in timings:
         word = spoken_characters(text)
         for index, char in enumerate(word):
             recognized.append(char)
             samples.append(start + (end - start) * index / len(word))
+            sample_ends.append(start + (end - start) * (index + 1) / len(word))
     if not script or not recognized:
         raise ValueError("대본과 비교할 수 있는 발화가 없습니다.")
     matching = SequenceMatcher(None, script, "".join(recognized), autojunk=False)
@@ -31,6 +108,8 @@ def align_script(cues, timings, duration, fps=30):
         raise ValueError("녹음과 대본의 내용이 많이 다릅니다. 같은 대본으로 녹음한 파일을 골라 주세요.")
     anchors = {i + offset: samples[j + offset] for i, j, size in matching.get_matching_blocks()
                for offset in range(size)}
+    ends = {i + offset + 1: sample_ends[j + offset] for i, j, size in matching.get_matching_blocks()
+            for offset in range(size)}
     anchors.setdefault(0, samples[0])
     anchors[len(script)] = min(duration, max(end for _, _, end in timings))
     keys = sorted(anchors)
@@ -64,7 +143,7 @@ def align_script(cues, timings, duration, fps=30):
         for cue_index, size in enumerate(scene):
             begin = max(last_end, round(instant(cursor) * fps) - offset)
             cursor += size
-            end = round(instant(cursor) * fps) - offset
+            end = round(ends.get(cursor, instant(cursor)) * fps) - offset
             if cue_index == len(scene) - 1:
                 end += round(fps * 0.18)
             available = stop - offset - (len(scene) - cue_index - 1)
@@ -74,7 +153,17 @@ def align_script(cues, timings, duration, fps=30):
             last_end = end
         character_frames = [max(0, min(stop - offset - 1, round(instant(i) * fps) - offset))
                             for i in range(first_char, cursor)]
+        speech = []
+        for _, start, end in timings:
+            left, right = max(0, start-offset/fps), min((stop-offset)/fps, end-offset/fps)
+            if right <= left:
+                continue
+            if speech and left - speech[-1][1] <= 0.16:
+                speech[-1][1] = max(speech[-1][1], right)
+            else:
+                speech.append([left, right])
         result.append({"frames": stop - offset, "offset": offset, "ranges": ranges,
+                       "speech": speech,
                        "character_frames": character_frames})
     return result
 
