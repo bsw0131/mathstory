@@ -28,7 +28,7 @@ from shorts_math import LATEX_BLOCK, VISUAL_NAMES, geometry_mark_paths, geometry
 from shorts_fonts import FAMILY as TEXT_FAMILY, FONT_NAMES, find_font_directory
 from shorts_verify import MathVerificationError, math_sensitive, validate_text, validate_visual, verify_same_geometry, verify_same_graph
 from shorts_repair import monte_carlo_points, repair_script
-from shorts_statistics import running_frame
+from shorts_statistics import chart_frame, progressive_count, running_frame
 from shorts_engine_tools import geogebra_commands, render_engines, rsa_visual, solved_equation
 
 
@@ -803,18 +803,32 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
                 text(bottom+193, 56, label, color=WARM_ORANGE, start=start, end=end)
                 if result:
                     text(top-54, 43, result, color=PAPER_WHITE, start=start, end=end)
-        elif lines["view"] == "bars":
-            half = (right-left) / len(points) * 0.38
-            for i, (x, value) in enumerate(points):
-                px, py = point(x, value)
-                _, py0 = point(x, base)
-                draw(rectangle(max(left, px-half), min(py,py0), min(right, px+half), max(py,py0)),
-                     "D69D59", start=i * window // len(points))
         else:
-            for i, (a, b) in enumerate(zip(points, points[1:])):
-                if a != b:
-                    draw(pencil_outline([point(*a), point(*b)], 6), WARM_ORANGE,
-                         start=i * window // len(points))
+            steps = min(72, frames) if motion else 1
+            half = (right-left) / len(points) * 0.38
+            for i in range(steps):
+                start, end = i*frames//steps, (i+1)*frames//steps
+                phase = i/max(1, steps-1)
+                values, label = chart_frame(lines, lines["stage"], phase, motion)
+                if lines["view"] == "bars":
+                    shapes = []
+                    for x, value in values:
+                        px, py = point(x, value)
+                        _, py0 = point(x, base)
+                        shapes.append(rectangle(max(left, px-half), min(py,py0), min(right, px+half), max(py,py0)))
+                    if not values and "initial_observations" in stage:
+                        count = progressive_count(0, stage["series_counts"][-1], phase, motion)
+                        for x in stage["initial_observations"][:count]:
+                            if xmin <= x <= xmax:
+                                px, py = point(x, ymax*0.035)
+                                shapes.append(rectangle(px-4, py-4, px+4, py+4))
+                    if shapes:
+                        draw(" ".join(shapes), "D69D59", start=start, end=end)
+                else:
+                    paths = [pencil_outline([point(*a), point(*b)], 6) for a, b in zip(values, values[1:]) if a != b]
+                    if paths:
+                        draw(" ".join(paths), WARM_ORANGE, start=start, end=end)
+                text(bottom+193, 56, label, color=WARM_ORANGE, start=start, end=end)
         reference = stage.get("reference", lines.get("reference"))
         if reference is not None:
             dashed(point(xmin, reference), point(xmax, reference), 0)
@@ -826,8 +840,6 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
             x, _ = point(value, ymin)
             text(bottom+44, 32, label, x=round(x), color=MUTED_LABEL)
         text(bottom+107, 42, lines["axis_label"], color=MUTED_LABEL)
-        if "running_totals" not in lines:
-            text(bottom+193, 56, stage["caption"], color=WARM_ORANGE)
     elif variant == "monte-carlo-pi":
         stage = lines["stage"]
         left, top, side = 252, 585, 540
@@ -849,10 +861,12 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
         else:
             total, previous = lines["count"], lines["previous"]
             samples = monte_carlo_points(total, lines["seed"])
-            steps = min(10, max(1, frames // 15)) if motion else 1
-            settle = max(0, min(frames // 2, frames - FPS))
-            bursts = [(previous + (total - previous) * i // steps, settle * (i - 1) // steps)
-                      for i in range(1, steps + 1)]
+            steps = min(120, frames) if motion else 1
+            bursts = []
+            for i in range(steps):
+                count = progressive_count(previous, total, i/max(1, steps-1), motion)
+                if not bursts or bursts[-1][0] != count:
+                    bursts.append((count, i * frames // steps))
             inside = 0
             shown = 0
             for (count, start), (_, end) in zip(bursts, [*bursts[1:], (total, frames)]):
