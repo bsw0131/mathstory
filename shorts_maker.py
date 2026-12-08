@@ -28,7 +28,7 @@ from shorts_math import LATEX_BLOCK, VISUAL_NAMES, geometry_mark_paths, geometry
 from shorts_fonts import FAMILY as TEXT_FAMILY, FONT_NAMES, find_font_directory
 from shorts_verify import MathVerificationError, math_sensitive, validate_text, validate_visual, verify_same_geometry, verify_same_graph
 from shorts_repair import monte_carlo_points, repair_script
-from shorts_statistics import chart_frame, progressive_count, running_frame
+from shorts_statistics import PACE_OPTIONS, chart_frame, paced_phase, progressive_count, running_frame
 from shorts_engine_tools import geogebra_commands, render_engines, rsa_visual, solved_equation
 
 
@@ -817,7 +817,8 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
                         _, py0 = point(x, base)
                         shapes.append(rectangle(max(left, px-half), min(py,py0), min(right, px+half), max(py,py0)))
                     if not values and "initial_observations" in stage:
-                        count = progressive_count(0, stage["series_counts"][-1], phase, motion)
+                        count = progressive_count(0, stage["series_counts"][-1],
+                                                  paced_phase(lines, lines["stage"], phase), motion)
                         for x in stage["initial_observations"][:count]:
                             if xmin <= x <= xmax:
                                 px, py = point(x, ymax*0.035)
@@ -864,7 +865,7 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
             steps = min(120, frames) if motion else 1
             bursts = []
             for i in range(steps):
-                count = progressive_count(previous, total, i/max(1, steps-1), motion)
+                count = progressive_count(previous, total, paced_phase(lines, 0, i/max(1, steps-1)), motion)
                 if not bursts or bursts[-1][0] != count:
                     bursts.append((count, i * frames // steps))
             inside = 0
@@ -1649,6 +1650,43 @@ def scene_timeline(scenes, passages, edits, narration, video_format=SHORTS):
     return result
 
 
+def structured_scene_layout(proof, seconds, source_script):
+    passages, specs = proof
+    weighted = any(row["kind"] in {"monte-carlo-pi", "parallelogram", "statistics"} for row in specs)
+    weights = [max(55, len(text)) if weighted else 1 for text in passages]
+    total = sum(weights)
+    draft_key = hashlib.sha256(source_script.strip().encode("utf-8")).hexdigest()[:20]
+    scenes = []
+    end = elapsed = 0
+    for weight, spec in zip(weights, specs):
+        start = end
+        elapsed += weight
+        end = seconds * FPS * elapsed // total
+        scenes.append((draft_key if spec["kind"] != "ordinary" else "", end-start))
+    return scenes
+
+
+def statistics_topic(spec):
+    if spec["kind"] == "statistics":
+        return spec["topic"]
+    return "monte-carlo-pi" if spec["kind"] == "monte-carlo-pi" else None
+
+
+def scene_preferences(spec, edit, presets):
+    saved = presets.get(statistics_topic(spec), {})
+    pace = edit.get("pace") or saved.get("pace")
+    engine = edit.get("engine") or saved.get("engine")
+    return {"pace": pace if pace in PACE_OPTIONS else None,
+            "engine": engine if engine in ("Manim 우선", "Matplotlib 우선") else None}
+
+
+def validate_scene_heading(heading, passage):
+    checked = validate_text(heading, context=passage)
+    if (not checked and heading not in passage
+            and re.search(r"\d\s*%|(?:확률|평균|분산|표준편차)\s*(?:는|은|이|가|=)?\s*\d", heading)):
+        raise MathVerificationError("장면 제목의 새 통계 수치를 검증할 수 없습니다.")
+
+
 def verify_project(script, scenes, passages, edits, media, overrides, title, cards, report, *, rejected=None):
     report("렌더링 전 수학 검증 중")
     try:
@@ -1788,7 +1826,7 @@ def render_attempt(output, scenes, media, seconds, report, *,
            script="", motion=False, captions=False, cards=False, overrides=None, pixabay_key="",
            title=None, edits=None, narration=None, include_voice=True, preview_index=None,
            asset_cache=None, cache_dir=None, video_format=SHORTS, math_engine=MATH_ENGINES[0],
-           quality_recovery=""):
+           quality_recovery="", presets=None, structured_preview=False):
     def duplicate_heading(value):
         normalize = lambda text: re.sub(r"[^\w]+", "", text).casefold()
         return bool(value and headline and normalize(value) == normalize(headline))
@@ -1805,12 +1843,14 @@ def render_attempt(output, scenes, media, seconds, report, *,
         scenes = [("", ((index + 1) * seconds * FPS // count)
                    - (index * seconds * FPS // count)) for index in range(count)]
     original_script = script
+    presets = presets or {}
     script, repair_notes, proof = repair_script(script)
     if original_script.strip() and not script.strip() and repair_notes:
         raise MathVerificationError("영상에 사용할 수 있는 검증된 대본 내용이 없습니다. 원래 대본을 확인해 주세요.")
     if repair_notes:
-        media, overrides, edits = [], {}, {}
+        media, overrides = [], {}
         if not proof:
+            edits = {}
             scenes = [("", frames) for _, frames in scenes]
         if narration:
             repair_notes.append("수정 전 녹음은 영상에서 제외했습니다.")
@@ -1818,18 +1858,9 @@ def render_attempt(output, scenes, media, seconds, report, *,
     if proof:
         passages, specs = proof
         count = len(passages)
-        if preview_index is not None:
+        if preview_index is not None and not structured_preview:
             preview_index = min(count - 1, preview_index * count // max(1, len(scenes)))
-        weights = ([max(55, len(passage)) for passage in passages]
-                   if any(row["kind"] in {"monte-carlo-pi", "parallelogram", "statistics"} for row in specs)
-                   else [1] * count)
-        boundaries = [0]
-        weight_total = sum(weights)
-        elapsed = 0
-        for weight in weights:
-            elapsed += weight
-            boundaries.append(seconds * FPS * elapsed // weight_total)
-        scenes = [("", end - start) for start, end in zip(boundaries, boundaries[1:])]
+        scenes = structured_scene_layout(proof, seconds, original_script)
     else:
         passages = scene_texts(script, len(scenes), video_format)
         specs = []
@@ -1844,6 +1875,17 @@ def render_attempt(output, scenes, media, seconds, report, *,
     rejected = {}
     if proof:
         for i, (passage, spec) in enumerate(zip(passages, specs)):
+            key = (i, scenes[i][0], passage)
+            if key in edits and spec["kind"] != "ordinary":
+                edit = dict(edits[key])
+                edit.pop("concept", None)
+                if edit.get("heading"):
+                    try:
+                        validate_scene_heading(edit["heading"], passage)
+                    except MathVerificationError as error:
+                        edit.pop("heading", None)
+                        repair_notes.append(f"장면 {i+1} · 확인되지 않은 장면 제목 생략: {error}")
+                edits[key] = edit
             if spec["kind"] == "ordinary":
                 try:
                     validate_visual(scene_math(passage, {}))
@@ -1932,11 +1974,19 @@ def render_attempt(output, scenes, media, seconds, report, *,
                     if preview_index is not None and preview_index not in indices:
                         continue
                     origin = timeline[first]["offset"]
+                    group_edits = [edits.get((i, scenes[i][0], passages[i]), {}) for i in indices]
+                    preferences = [scene_preferences(spec, edit, presets) for edit in group_edits]
+                    engine = next((item["engine"] for edit in group_edits
+                                   if (item := scene_preferences(spec, edit, {}))["engine"]), None)
+                    engine = engine or preferences[0]["engine"]
+                    if math_engine != MATH_ENGINES[0]:
+                        engine = math_engine
                     continuous_spec = {**spec, "continuous": True,
                                        "title": "" if duplicate_heading(spec["title"]) else spec["title"],
+                                       "stage_paces": {str(j): item["pace"] for j, item in enumerate(preferences) if item["pace"]},
                                        "step_times": [(timeline[i]["offset"] - origin) / FPS for i in indices]}
                     clip = render_math_clip(continuous_spec, cache_dir or work, video_format,
-                                            sum(timeline[i]["frames"] for i in indices), motion, math_engine, report)
+                                            sum(timeline[i]["frames"] for i in indices), motion, engine or math_engine, report)
                     if clip:
                         shared_clips.update({i: (clip, timeline[i]["offset"] - origin) for i in indices})
             elif not (media or text_only_indices) and math_engine != "기본 벡터":
@@ -1975,7 +2025,7 @@ def render_attempt(output, scenes, media, seconds, report, *,
                     characters = spoken_characters(spoken_passage)
                     focus_at = focus_frame(spoken_passage, keyword,
                                            [round(i * frames / max(1, len(characters))) for i in range(len(characters))])
-                report(f"장면 {index + 1}/{len(scenes)} 처리 중" + (f" · {query}" if query else ""))
+                report(f"장면 {index + 1}/{len(scenes)} 처리 중" + (f" · {query}" if query and not proof else ""))
                 paths = manual_sources.get(index)
                 fixed_source = bool(paths)
                 use_verified_card = cards or repair_notes or edit.get("concept") or math_sensitive(passage)
@@ -1983,7 +2033,7 @@ def render_attempt(output, scenes, media, seconds, report, *,
                         if use_verified_card and (not media or index in rejected) and not fixed_source else None)
                 structured = bool(proof and specs[index]["kind"] != "ordinary")
                 if structured:
-                    spec = specs[index]
+                    spec = {**specs[index], "pace": scene_preferences(specs[index], edit, presets)["pace"]}
                     stage_title = (("정사각형과 원", "점이 원 안에 들어갈 확률", "무작위 표본으로 계산")[spec["stage"]]
                                    if spec["kind"] == "monte-carlo-pi" else spec["title"])
                     card = (stage_title, spec, spec["kind"])
@@ -2106,6 +2156,11 @@ def render_attempt(output, scenes, media, seconds, report, *,
                     write_card(work / f"card-{index:02d}.ass", card, frames, scene_motion,
                                heading=card_heading, focus_at=focus_at, step_positions=positions,
                                step_headings=step_headings, step_accents=step_accents)
+                elif structured and edit.get("heading") and not duplicate_heading(edit["heading"]):
+                    scene_title = ass_text(edit["heading"])
+                    line = (f"Dialogue: 2,{subtitle_time(0)},{subtitle_time(frames)},Caption,,0,0,0,,"
+                            + fr"{{\an5\pos(522,437)\fs52\c&H{PAPER_WHITE}&}}{scene_title}")
+                    (work / f"card-{index:02d}.ass").write_text(SUBTITLE_STYLES + line + "\n", encoding="utf-8")
                 segment = f"scene-{index:02d}.mp4"
                 if captions and passage:
                     write_subtitles(work / f"caption-{index:02d}.ass", passage, frames, timing.get("ranges"),
@@ -2126,7 +2181,7 @@ def render_attempt(output, scenes, media, seconds, report, *,
                 still = not card and not split and source.suffix.lower() in STILL_SUFFIXES
                 video_filter = scene_filters(passage, frames, index, len(scenes),
                                              motion and not split and not math_clip, captions, still,
-                                             bool(card and not math_clip), bool(headline), video_format,
+                                             (work / f"card-{index:02d}.ass").is_file(), bool(headline), video_format,
                                              soft_transition=bool(math_clip and not continuous_clip and motion and frames >= 36),
                                              private_fonts=bool(font_source))
                 if math_clip and not continuous_clip:
@@ -2213,6 +2268,7 @@ class App:
         self.media = ()
         self.overrides = {}
         self.edits = {}
+        self.statistics_presets = {}
         self.narration = None
         self.preview_folder = None
         self.asset_cache = {}
@@ -2278,7 +2334,7 @@ class App:
         ttk.Label(options, text="수학 렌더러").pack(side="right", padx=5)
         sources = ttk.Frame(form)
         sources.pack(fill="x", pady=(8, 0))
-        ttk.Button(sources, text="장면 편집·미리보기", command=self.edit_scene_media).pack(side="left")
+        ttk.Button(sources, text="초안 장면 편집", command=self.edit_scene_media).pack(side="left")
         self.use_pixabay = tk.BooleanVar(value=False)
         ttk.Checkbutton(sources, text="Pixabay 무료 자료 포함", variable=self.use_pixabay,
                         command=self.change_pixabay).pack(side="left", padx=(12, 6))
@@ -2321,6 +2377,11 @@ class App:
                           for row in saved.get("scene_edits", [])
                           if isinstance(row, dict) and {"scene", "query", "passage", "values"} <= row.keys()
                           and isinstance(row["values"], dict)}
+            raw_presets = saved.get("statistics_presets", {})
+            if isinstance(raw_presets, dict):
+                self.statistics_presets = {topic: {name: value for name, value in values.items()
+                                                   if name in ("pace", "engine") and isinstance(value, str)}
+                                           for topic, values in raw_presets.items() if isinstance(values, dict)}
             self.update_plan()
         except (OSError, ValueError, KeyError, TypeError):
             pass
@@ -2338,6 +2399,7 @@ class App:
                                for (index, query, passage), values in list(self.edits.items())[-30:]]
                 json.dump({"script": script, "seconds": seconds, "title": self.top_title.get().strip(),
                            "verified_scene_files": scene_files, "scene_edits": scene_edits,
+                           "statistics_presets": self.statistics_presets,
                            "video_format": self.video_format.get(), "auto_seconds": self.auto_seconds.get(),
                            "math_engine": self.math_engine.get()},
                           file, ensure_ascii=False)
@@ -2570,18 +2632,25 @@ class App:
                 self.update_plan()
             raw = self.plan.get("1.0", "end-1c").strip()
             mode = self.video_format.get()
-            scenes = read_plan(raw or automatic_plan(script, seconds, mode), seconds)
+            _, notes, proof = repair_script(script)
+            if proof:
+                scenes = structured_scene_layout(proof, seconds, script)
+                passages, specs = proof
+            else:
+                scenes = read_plan(raw or automatic_plan(script, seconds, mode), seconds)
+                passages, specs = scene_texts(script, len(scenes), mode), []
+            aligned_voice = None if notes else self.narration
         except ValueError as error:
             messagebox.showerror("장면별 자료", str(error), parent=self.root)
             return
         keys = [(index, query, passage) for index, ((query, _), passage) in enumerate(
-            zip(scenes, scene_texts(script, len(scenes), mode))
+            zip(scenes, passages)
         )]
         window = tk.Toplevel(self.root)
-        window.title("장면 편집·미리보기")
+        window.title("초안 장면 편집·미리보기")
         window.transient(self.root)
         window.grab_set()
-        window.geometry("735x585")
+        window.geometry("770x650")
         body = ttk.Frame(window, padding=14)
         body.pack(fill="both", expand=True)
         choices = tk.Listbox(body, height=9, exportselection=False)
@@ -2599,6 +2668,15 @@ class App:
             field_values[name] = ttk.Entry(fields)
             field_values[name].grid(row=row, column=1, sticky="ew", pady=3)
         fields.columnconfigure(1, weight=1)
+        pace = tk.StringVar(window)
+        renderer = tk.StringVar(window)
+        renderer_choices = ("Manim 우선", "Matplotlib 우선")
+        ttk.Label(fields, text="변화 속도").grid(row=4, column=0, sticky="w", pady=3)
+        pace_picker = ttk.Combobox(fields, textvariable=pace, values=("", *PACE_OPTIONS), state="readonly")
+        pace_picker.grid(row=4, column=1, sticky="ew", pady=3)
+        ttk.Label(fields, text="그래프 렌더러").grid(row=5, column=0, sticky="w", pady=3)
+        renderer_picker = ttk.Combobox(fields, textvariable=renderer, values=("", *renderer_choices), state="readonly")
+        renderer_picker.grid(row=5, column=1, sticky="ew", pady=3)
         preview_status = ttk.Label(body, text="")
         preview_status.pack(fill="x", pady=(0, 6))
 
@@ -2611,7 +2689,10 @@ class App:
                 entry.config(state="readonly")
 
         def timing_rows():
-            return scene_timeline(scenes, [key[2] for key in keys], self.edits, self.narration, mode)
+            return scene_timeline(scenes, passages, self.edits, aligned_voice, mode)
+
+        def model_at(index):
+            return specs[index] if specs else {"kind": "ordinary"}
 
         def update_detail(_event=None):
             selected = choices.curselection()
@@ -2620,16 +2701,24 @@ class App:
                 paths = self.overrides.get(keys[selected[0]], ())
                 names = " / ".join(Path(path).name for path in paths)
                 current = self.edits.get(keys[selected[0]], {})
-                detail.config(text=f"{index + 1}. {passage or query}\n{names or '앱에서 자동 선택'}")
+                model = model_at(index)
+                topic = statistics_topic(model)
+                shared = self.statistics_presets.get(topic, {})
+                defaults = (" · 주제 기본값 " + " / ".join(shared.values())) if shared else ""
+                detail.config(text=f"{index + 1}. {passage or query}\n{names or '앱에서 자동 선택'}{defaults}")
                 for name in ("heading", "concept", "keyword"):
-                    value(name, current.get(name, ""))
+                    value(name, current.get(name, ""), locked=model["kind"] != "ordinary" and name != "heading")
+                pace.set(current.get("pace", ""))
+                renderer.set(current.get("engine", ""))
+                pace_picker.config(state="readonly" if topic else "disabled")
+                renderer_picker.config(state="readonly" if model["kind"] == "statistics" else "disabled")
                 try:
                     duration = timing_rows()[index]["frames"] / FPS
                 except ValueError:
                     duration = scenes[index][1] / FPS
-                value("seconds", f"{duration:.2f}" if self.narration else current.get("seconds", ""),
-                      locked=bool(self.narration))
-                preview_status.config(text=("길이는 음성 타이밍을 따릅니다." if self.narration
+                value("seconds", f"{duration:.2f}" if aligned_voice else current.get("seconds", ""),
+                      locked=bool(aligned_voice))
+                preview_status.config(text=("길이는 음성 타이밍을 따릅니다." if aligned_voice
                                             else f"현재 장면 {duration:.2f}초 · 비워 두면 자동"))
 
         def refresh(index=0):
@@ -2640,12 +2729,14 @@ class App:
                 current = self.edits.get(key, {})
                 card = scene_card(passage, script, current) if self.cards.get() or current.get("concept") else None
                 spec = scene_math(passage, current) if card else None
-                if len(paths) > 1:
+                if model_at(row)["kind"] != "ordinary":
+                    label = model_at(row)["title"]
+                elif len(paths) > 1:
                     label = f"{len(paths)}분할"
                 elif paths:
                     label = Path(paths[0]).name
                 elif spec:
-                    label = VISUAL_NAMES[spec["kind"]]
+                    label = VISUAL_NAMES.get(spec["kind"], spec["title"])
                 elif card and len(card) == 3 and card[2] in {"compare", "steps"}:
                     label = f"{len(card[1])}분할 설명"
                 else:
@@ -2658,6 +2749,9 @@ class App:
         def assign():
             selected = choices.curselection()
             if not selected:
+                return
+            if model_at(selected[0])["kind"] != "ordinary":
+                messagebox.showinfo("장면별 자료", "자동 검증된 그래프와 도형을 사용하는 장면입니다.", parent=window)
                 return
             files = filedialog.askopenfilenames(parent=window, filetypes=[("영상과 사진", MEDIA_PATTERNS)])
             if len(files) > 3:
@@ -2683,13 +2777,25 @@ class App:
             key = keys[index]
             values = {name: entry.get().strip() for name, entry in field_values.items() if entry.get().strip()}
             previous = self.edits.get(key)
+            model = model_at(index)
+            if statistics_topic(model) and pace.get() in PACE_OPTIONS:
+                values["pace"] = pace.get()
+            if model["kind"] == "statistics" and renderer.get() in renderer_choices:
+                values["engine"] = renderer.get()
             try:
                 if len(values.get("heading", "")) > 26 or len(wrap_complete_sentence(values.get("concept", ""))) > 4:
                     raise ValueError("카드 제목은 26자 이내, 화면 핵심은 4줄 이내로 입력해 주세요.")
                 keyword = spoken_characters(values.get("keyword", ""))
                 if values.get("keyword") and (not keyword or keyword not in spoken_characters(key[2])):
                     raise ValueError("강조 효과를 맞출 단어는 해당 장면의 대본에서 골라 주세요.")
-                if self.narration:
+                if model["kind"] != "ordinary":
+                    values.pop("concept", None)
+                    values.pop("keyword", None)
+                    validate_scene_heading(values.get("heading", ""), key[2])
+                elif values.get("concept") or values.get("heading"):
+                    validate_text(values.get("concept", "") + "\n" + values.get("heading", ""), context=script)
+                    validate_visual(scene_math(key[2], values))
+                if aligned_voice:
                     values.pop("seconds", None)
                     if previous and previous.get("seconds"):
                         values["seconds"] = previous["seconds"]
@@ -2713,6 +2819,28 @@ class App:
             self.save_draft()
             refresh(index)
             return True
+
+        def save_preset():
+            selected = choices.curselection()
+            if not selected:
+                return
+            model = model_at(selected[0])
+            topic = statistics_topic(model)
+            if not topic:
+                preview_status.config(text="확률·통계 장면을 선택해 주세요.")
+                return
+            values = {}
+            if pace.get() in PACE_OPTIONS:
+                values["pace"] = pace.get()
+            if model["kind"] == "statistics" and renderer.get() in renderer_choices:
+                values["engine"] = renderer.get()
+            if values:
+                self.statistics_presets[topic] = values
+            else:
+                self.statistics_presets.pop(topic, None)
+            self.save_draft()
+            refresh(selected[0])
+            preview_status.config(text="이 주제의 다음 대본에도 적용됩니다." if values else "주제 기본값을 초기화했습니다.")
 
         def preview():
             if self.busy or not apply_fields():
@@ -2743,7 +2871,8 @@ class App:
             def worker():
                 try:
                     render(output, scenes, (), seconds, lambda _: None, **settings,
-                           preview_index=index, asset_cache=self.asset_cache, cache_dir=folder)
+                           preview_index=index, structured_preview=bool(proof),
+                           asset_cache=self.asset_cache, cache_dir=folder)
                 except Exception as error:
                     self.root.after(0, done, str(error))
                 else:
@@ -2783,13 +2912,14 @@ class App:
                                 parent=window)
 
         ttk.Button(fields, text="GeoGebra 명령 복사", command=copy_geogebra).grid(
-            row=4, column=1, sticky="w", pady=(5, 0))
+            row=6, column=1, sticky="w", pady=(5, 0))
         controls = ttk.Frame(body)
         controls.pack(fill="x")
         ttk.Button(controls, text="사진·영상 1~3개 지정", command=assign).pack(side="left")
         ttk.Button(controls, text="자동 선택으로", command=clear).pack(side="left", padx=6)
         ttk.Button(controls, text="변경 적용", command=apply_fields).pack(side="left")
-        ttk.Button(controls, text="선택 장면 재생", command=preview).pack(side="left", padx=6)
+        ttk.Button(controls, text="장면 재생성", command=preview).pack(side="left", padx=6)
+        ttk.Button(controls, text="주제 기본값 저장", command=save_preset).pack(side="left")
         ttk.Button(controls, text="완료", command=window.destroy).pack(side="right")
         choices.bind("<<ListboxSelect>>", update_detail)
         refresh()
@@ -2805,7 +2935,8 @@ class App:
                 "cards": self.cards.get(), "overrides": dict(self.overrides), "pixabay_key": pixabay_key,
                 "title": self.top_title.get().strip(), "edits": dict(self.edits),
                 "narration": self.narration, "include_voice": self.include_voice.get(),
-                "video_format": self.video_format.get(), "math_engine": self.math_engine.get()}
+                "video_format": self.video_format.get(), "math_engine": self.math_engine.get(),
+                "presets": dict(self.statistics_presets)}
 
     def check_project_math(self):
         if self.busy:
