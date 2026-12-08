@@ -28,7 +28,7 @@ from shorts_math import LATEX_BLOCK, VISUAL_NAMES, geometry_mark_paths, geometry
 from shorts_fonts import FAMILY as TEXT_FAMILY, FONT_NAMES, find_font_directory
 from shorts_verify import MathVerificationError, math_sensitive, validate_text, validate_visual, verify_same_geometry, verify_same_graph
 from shorts_repair import monte_carlo_points, repair_script
-from shorts_statistics import PACE_OPTIONS, chart_frame, paced_phase, progressive_count, running_frame
+from shorts_statistics import PACE_OPTIONS, chart_frame, paced_phase, previous_histogram, progressive_count, running_frame
 from shorts_engine_tools import geogebra_commands, render_engines, rsa_visual, solved_equation
 
 
@@ -731,7 +731,8 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
     else:
         headline_y = 525
     if heading or title:
-        text(headline_y, 72 if compact else 67, heading or title)
+        text(headline_y, 72 if compact else 67, heading or title,
+             fade_in=variant not in {"statistics", "monte-carlo-pi", "parallelogram", "rearrangement"})
 
     def icon(kind, center_x=522, center_y=621):
         shapes = {
@@ -827,6 +828,14 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
                 values, label = chart_frame(lines, lines["stage"], phase, motion)
                 if lines["view"] == "bars":
                     shapes = []
+                    history, opacity = previous_histogram(lines, lines["stage"], phase, motion)
+                    if history:
+                        outline = [pencil_outline([point(*a), point(*b)], 4)
+                                   for a, b in zip(history, history[1:]) if a != b]
+                        draw(" ".join(outline), MUTED_LABEL, start=start, end=end,
+                             tags=fr"\alpha&H{round(255*(1-opacity)):02X}&")
+                        text(top-40, 32, "이전 표본 분포", color=MUTED_LABEL,
+                             start=start, end=end, fade_in=False)
                     for x, value in values:
                         px, py = point(x, value)
                         _, py0 = point(x, base)
@@ -1093,17 +1102,16 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
                 continue
             color = WARM_ORANGE if index == len(lines) - 1 else PAPER_WHITE
             if index < len(step_headings) and step_headings[index]:
-                text(691, 40, step_headings[index], color=MUTED_LABEL, start=start, end=end)
+                text(691, 40, step_headings[index], color=MUTED_LABEL, start=start, end=end, fade_in=False)
             if variant == "formula-steps":
                 text(855, 132, line, color=color, start=start, end=end,
-                     fade_out=120 if index < len(lines) - 1 else 0, settle=index == len(lines) - 1,
+                     fade_in=False,
                      accent=step_accents[index] if index < len(step_accents) else None)
             else:
                 rows = wrap_complete_sentence(line)
                 for row, value in enumerate(rows):
                     y = 855 + round((row - (len(rows) - 1) / 2) * 110)
-                    text(y, 72, value, color=color, start=start, end=end,
-                         fade_out=120 if index < len(lines) - 1 else 0)
+                    text(y, 72, value, color=color, start=start, end=end, fade_in=False)
     elif variant == "compare":
         if "키" in title:
             icon("lock")
@@ -1195,7 +1203,7 @@ def landscape_overlays(path, kind, *, wide_card=False, preserve_geometry=False):
 
 
 def scene_filters(passage, frames, index, count, motion, captions, still=False, card=False, title=False,
-                  video_format=SHORTS, *, soft_transition=False, private_fonts=False):
+                  video_format=SHORTS, *, private_fonts=False):
     zoom_photo = motion and still and not card and frames >= 45
     target = "1920:1080" if video_format == LONGFORM else "1080:1920"
     size = ("2560:1440" if video_format == LONGFORM else "1440:2560") if zoom_photo else target
@@ -1204,19 +1212,12 @@ def scene_filters(passage, frames, index, count, motion, captions, still=False, 
     suffix = ":fontsdir=fonts" if private_fonts else ""
     if card:
         filters.append(f"ass=card-{index:02d}.ass{suffix}")
-    elif motion or soft_transition:
-        if zoom_photo:
-            eased = f"(1-cos(PI*min(on/{frames - 1},1)))/2"
-            zoom_out = bool(re.search(r"전체|한눈|비교|마지막", passage)) or index % 2 == 1
-            zoom = f"1.045-0.045*{eased}" if zoom_out else f"1+0.045*{eased}"
-            filters.append(f"zoompan=z='{zoom}':x='(iw-iw/zoom)/2':y='(ih-ih/zoom)/2'"
-                           f":d=1:s={target.replace(':', 'x')}:fps=30")
-        fade = min(5 if soft_transition else 4, frames // 5)
-        color = ":color=0x0C0E12" if soft_transition else ""
-        if fade:
-            filters.append(f"fade=t=in:s=0:n={fade}{color}")
-            if index < count - 1 or still:
-                filters.append(f"fade=t=out:s={frames-fade}:n={fade}{color}")
+    elif zoom_photo:
+        eased = f"(1-cos(PI*min(on/{frames - 1},1)))/2"
+        zoom_out = bool(re.search(r"전체|한눈|비교|마지막", passage)) or index % 2 == 1
+        zoom = f"1.045-0.045*{eased}" if zoom_out else f"1+0.045*{eased}"
+        filters.append(f"zoompan=z='{zoom}':x='(iw-iw/zoom)/2':y='(ih-ih/zoom)/2'"
+                       f":d=1:s={target.replace(':', 'x')}:fps=30")
     if captions and passage:
         filters.append(f"ass=caption-{index:02d}.ass{suffix}")
     if title:
@@ -2225,7 +2226,6 @@ def render_attempt(output, scenes, media, seconds, report, *,
                 video_filter = scene_filters(caption_passage, frames, index, len(scenes),
                                              motion and not split and not math_clip, captions, still,
                                              (work / f"card-{index:02d}.ass").is_file(), bool(headline), video_format,
-                                             soft_transition=bool(math_clip and not continuous_clip and motion and frames >= 36),
                                              private_fonts=bool(font_source))
                 if math_clip and not continuous_clip:
                     delay = 0 if positions or voiced_curve or focus_at is None or not motion else max(0, (focus_at - 18) / FPS)
