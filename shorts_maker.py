@@ -1918,7 +1918,7 @@ def render_attempt(output, scenes, media, seconds, report, *,
                    - (index * seconds * FPS // count)) for index in range(count)]
     original_script = script
     presets = presets or {}
-    script, repair_notes, proof = repair_script(script)
+    script, repair_notes, proof = repair_script(script, title=title or "")
     if original_script.strip() and not script.strip() and repair_notes:
         raise MathVerificationError("영상에 사용할 수 있는 검증된 대본 내용이 없습니다. 원래 대본을 확인해 주세요.")
     if repair_notes:
@@ -2319,7 +2319,7 @@ def render_attempt(output, scenes, media, seconds, report, *,
             report("화면에 사용한 수학 장면 재검증 중")
             for visual in rendered_visuals:
                 validate_rendered_visual(visual)
-            if proof and repair_script(original_script)[2] != proof:
+            if proof and repair_script(original_script, title=title or "")[2] != proof:
                 raise MathVerificationError("자동 구성한 수학 장면의 재검증 결과가 일치하지 않습니다.")
             report("완성 영상 검증 중 · 해상도, 프레임, 오디오")
             expected_frames = (sum(row["frames"] for row in timeline) if preview_index is None
@@ -2723,7 +2723,7 @@ class App:
                 self.update_plan()
             raw = self.plan.get("1.0", "end-1c").strip()
             mode = self.video_format.get()
-            _, notes, proof = repair_script(script)
+            _, notes, proof = repair_script(script, title=self.top_title.get().strip())
             if proof:
                 scenes = structured_scene_layout(proof, seconds, script)
                 passages, specs = proof
@@ -3062,7 +3062,7 @@ class App:
             try:
                 verify_project(script, scenes, passages, edits, media, overrides, title, cards, status.append)
             except MathVerificationError:
-                _, notes, _ = repair_script(script)
+                _, notes, _ = repair_script(script, title=title)
                 self.root.after(0, done, True, "\n".join(notes) or "검증이 어려운 장면 요소는 제작 시 기본 설명으로 교체됩니다.")
             except Exception as error:
                 self.root.after(0, done, False, str(error))
