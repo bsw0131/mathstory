@@ -2,6 +2,7 @@
 
 from fractions import Fraction
 from itertools import accumulate
+from bisect import bisect_right
 import math
 import random
 import re
@@ -103,36 +104,61 @@ def running_experiment(text, monte=False):
                  f"이어서 천 번까지 늘립니다. 점선은 이론값 {target:.3g}입니다.",
                  "이제 만 번까지 같은 그래프에서 살펴봅니다. " + limit]
     return {"view": "line", "x": [0, 4], "y": [1, 6] if dice else [0, 1],
-            "running_totals": totals, "initial_results": values[:4] if distribution == "coin" else [],
+            "running_totals": totals, "initial_results": values[:4], "trial_kind": distribution,
             "reference": target, "x_ticks": [[0, "1"], [1, "10"], [2, "100"], [3, "1,000"], [4, "10,000"]],
             "axis_label": "시행 횟수 (로그 눈금)", "stages": stages, "engine": engine}, narration
+
+
+def progressive_count(start, end, phase, animate=True, *, hold=0.12):
+    """Hold initial individual changes, then increase the update rate geometrically."""
+    if not animate:
+        return end
+    lower = 0
+    if start == 0:
+        initial = min(4, end)
+        lower = 0.40
+        if phase < lower:
+            return min(initial, 1 + int(max(0, phase) * initial / lower))
+        start = initial
+    progress = min(1, max(0, (phase-lower)/(1-hold-lower)))
+    return min(end, round(start * (end/start) ** progress))
 
 
 def running_frame(spec, stage_index, phase, animate=True):
     """Return the actual cumulative result at an accelerating playback position."""
     stage = spec["stages"][stage_index]
     end = stage["counts"][-1]
-    if not animate:
-        count = end
-    elif stage_index == 0 and phase < 0.44:
-        count = min(4, 1 + int(phase / 0.11))
-    else:
-        start = 4 if stage_index == 0 else spec["stages"][stage_index-1]["counts"][-1]
-        lower = 0.44 if stage_index == 0 else 0
-        upper = 0.83 if stage_index == len(spec["stages"])-1 else 0.995
-        progress = min(1, max(0, (phase-lower)/(upper-lower)))
-        count = min(end, round(start * (end/start) ** progress))
+    start = spec["stages"][stage_index-1]["counts"][-1] if stage_index else 0
+    count = progressive_count(start, end, phase, animate,
+                              hold=0.17 if stage_index == len(spec["stages"])-1 else 0.005)
     total = spec["running_totals"][count-1]
     value = total / count
     points = [point for n, point in zip(stage["counts"], stage["points"]) if n < count]
     points.append((math.log10(count), value))
     result = ""
-    if spec["initial_results"]:
+    if spec["trial_kind"] == "coin":
         result = ("앞면" if spec["initial_results"][count-1] else "뒷면") if count <= 4 else ""
         label = f"{count:,}회 · 앞면 {total:,}회 ({value:.1%})"
     else:
         label = f'{count:,}회 · {stage["metric"]} {value:.3f}'
+        if count <= 4:
+            trial = spec["initial_results"][count-1]
+            result = f"{trial}눈" if spec["trial_kind"] == "dice" else ("곡선 아래" if trial else "곡선 위")
     return count, points, label, result
+
+
+def chart_frame(spec, index, phase, animate=True):
+    """Use observed histogram checkpoints or reveal verified values without interpolation."""
+    stage = spec["stages"][index]
+    if "series_counts" in stage:
+        sizes = stage["series_counts"]
+        desired = progressive_count(0, sizes[-1], phase, animate)
+        slot = max(0, bisect_right(sizes, desired)-1)
+        points = stage["series_histograms"][slot] if sizes[slot] >= 12 else []
+        return points, f'{stage["sample_label"]} · 표본평균 {sizes[slot]:,}개'
+    points = stage["points"]
+    count = progressive_count(len(points) if index else 0, len(points), phase, animate)
+    return points[:count], stage["caption"]
 
 
 def clt_experiment():
@@ -141,17 +167,19 @@ def clt_experiment():
         values, engine = samples(2026 + n, n * 2000, "exponential")
         standardized = [(math.fsum(values[i:i+n]) / n - 1) * math.sqrt(n)
                         for i in range(0, len(values), n)]
-        stages.append({"points": histogram(standardized, -4, 4, 32),
-                       "snapshots": [{"points": histogram(standardized[:count], -4, 4, 32),
-                                      "caption": f"표본 크기 {n} · 표본평균 {count:,}개"}
-                                     for count in (250, 750)],
+        counts = sorted(set(range(1, 31)) | {round(2000 ** (i/100)) for i in range(40, 101)})
+        graphs = [histogram(standardized[:count], -4, 4, 32) for count in counts]
+        stages.append({"points": graphs[-1], "series_counts": counts, "series_histograms": graphs,
+                       "sample_label": f"표본 크기 {n}", "initial_observations": standardized[:12],
                        "caption": f"표본 크기 {n} · 표본평균 2,000개"})
         narration.append(
             f"평균과 표준편차가 모두 1인 지수분포에서 크기 {n}인 표본을 이천 번 뽑습니다. "
             + ("표준화한 표본평균의 분포를 그립니다." if n == 1 else
                "표본평균을 표준화하면 표본 크기가 커질수록 표준정규분포에 가까워집니다."))
     curve = [(i / 20, normal_density(i / 20)) for i in range(-80, 81)]
-    return {"view": "bars", "x": [-4, 4], "y": [0, 1.2], "curve": curve,
+    peak = max(y for stage in stages for count, graph in zip(stage["series_counts"], stage["series_histograms"])
+               if count >= 12 for _, y in graph)
+    return {"view": "bars", "x": [-4, 4], "y": [0, max(1.2, peak*1.07)], "curve": curve,
             "axis_label": "표준화한 표본평균", "stages": stages, "engine": engine}, narration
 
 
