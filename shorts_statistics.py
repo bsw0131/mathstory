@@ -170,6 +170,17 @@ def chart_frame(spec, index, phase, animate=True):
     return points[:count], stage["caption"]
 
 
+def previous_histogram(spec, index, phase, animate=True):
+    """Keep the previous sample histogram visible while the next sample accumulates."""
+    if not animate or index == 0 or "series_counts" not in spec["stages"][index]:
+        return (), 0
+    stage = spec["stages"][index]
+    count = progressive_count(0, stage["series_counts"][-1], paced_phase(spec, index, phase))
+    if count >= 120:
+        return (), 0
+    return spec["stages"][index-1]["points"], 0.48 * (1 - max(0, count-12)/108)
+
+
 def clt_experiment():
     stages, narration = [], []
     for n in (1, 5, 30):
