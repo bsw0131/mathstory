@@ -1,6 +1,7 @@
 """Reproducible statistical experiments and independently checked display data."""
 
 from fractions import Fraction
+from itertools import accumulate
 import math
 import random
 import re
@@ -73,7 +74,7 @@ def running_experiment(text, monte=False):
     distribution = "uniform" if monte else "dice" if dice else "coin"
     p = probability(text)
     target = 1 / 3 if monte else 3.5 if dice else p
-    values, engine = samples(2026, 4000, distribution, p)
+    values, engine = samples(2026, 10_000, distribution, p)
     if monte:
         ys, _ = samples(2027, len(values), "uniform")
         values = [int(y <= x*x) for x, y in zip(values, ys)]
@@ -81,16 +82,16 @@ def running_experiment(text, monte=False):
         x = Symbol("x")
         if integrate(x*x, (x, 0, 1)) != Rational(1, 3):
             raise ArithmeticError("몬테카를로 면적 기준값을 검증하지 못했습니다.")
-    checkpoints = sorted(set([10, 20, 50, 100, 200, 500, 1000, 2000, 4000] +
-                             [round(10 * (400 ** (i / 110))) for i in range(111)]))
-    series = [(math.log10(n), math.fsum(values[:n]) / n) for n in checkpoints]
-    if any(not math.isclose(y, sum(values[:n]) / n, abs_tol=1e-12)
+    totals = list(accumulate(values))
+    checkpoints = sorted(set(range(1, 101)) | {round(10 ** (i / 80)) for i in range(160, 321)})
+    series = [(math.log10(n), totals[n-1] / n) for n in checkpoints]
+    if any(not math.isclose(y, math.fsum(values[:n]) / n, abs_tol=1e-12)
            for n, (_, y) in zip(checkpoints, series)):
         raise ArithmeticError("누적 평균 검산에 실패했습니다.")
     label = "추정한 넓이" if monte else "누적 평균" if dice else "앞면의 상대도수"
     stages = []
-    for n in (100, 1000, 4000):
-        estimate = math.fsum(values[:n]) / n
+    for n in (100, 1000, 10_000):
+        estimate = totals[n-1] / n
         stages.append({"points": [point for count, point in zip(checkpoints, series) if count <= n],
                        "counts": [count for count in checkpoints if count <= n], "metric": label,
                        "caption": f"{n:,}회 · {label} {estimate:.3f}"})
@@ -98,11 +99,40 @@ def running_experiment(text, monte=False):
              if monte else "공정한 주사위를 굴려 눈의 누적 평균을 계산합니다." if dice else
              f"앞면 확률이 {p:g}인 동전을 독립적으로 던지고 앞면의 상대도수를 계산합니다.")
     limit = "시행 횟수가 많아질수록 평균은 이론값에 가까워집니다. 매 순간 오차가 줄어드는 것은 아닙니다."
-    narration = [model, f"시행을 천 번까지 늘려 봅니다. 점선은 이론값 {target:.3g}입니다.",
-                 "늘어난 시행 결과를 같은 그래프에 이어서 표시합니다. " + limit]
-    return {"view": "line", "x": [1, math.log10(4000)], "y": [1, 6] if dice else [0, 1],
-            "reference": target, "x_ticks": [[1, "10"], [2, "100"], [3, "1,000"]],
+    narration = [model + " 먼저 한 번씩 시행하고, 그다음 백 번까지 속도를 높입니다.",
+                 f"이어서 천 번까지 늘립니다. 점선은 이론값 {target:.3g}입니다.",
+                 "이제 만 번까지 같은 그래프에서 살펴봅니다. " + limit]
+    return {"view": "line", "x": [0, 4], "y": [1, 6] if dice else [0, 1],
+            "running_totals": totals, "initial_results": values[:4] if distribution == "coin" else [],
+            "reference": target, "x_ticks": [[0, "1"], [1, "10"], [2, "100"], [3, "1,000"], [4, "10,000"]],
             "axis_label": "시행 횟수 (로그 눈금)", "stages": stages, "engine": engine}, narration
+
+
+def running_frame(spec, stage_index, phase, animate=True):
+    """Return the actual cumulative result at an accelerating playback position."""
+    stage = spec["stages"][stage_index]
+    end = stage["counts"][-1]
+    if not animate:
+        count = end
+    elif stage_index == 0 and phase < 0.44:
+        count = min(4, 1 + int(phase / 0.11))
+    else:
+        start = 4 if stage_index == 0 else spec["stages"][stage_index-1]["counts"][-1]
+        lower = 0.44 if stage_index == 0 else 0
+        upper = 0.83 if stage_index == len(spec["stages"])-1 else 0.995
+        progress = min(1, max(0, (phase-lower)/(upper-lower)))
+        count = min(end, round(start * (end/start) ** progress))
+    total = spec["running_totals"][count-1]
+    value = total / count
+    points = [point for n, point in zip(stage["counts"], stage["points"]) if n < count]
+    points.append((math.log10(count), value))
+    result = ""
+    if spec["initial_results"]:
+        result = ("앞면" if spec["initial_results"][count-1] else "뒷면") if count <= 4 else ""
+        label = f"{count:,}회 · 앞면 {total:,}회 ({value:.1%})"
+    else:
+        label = f'{count:,}회 · {stage["metric"]} {value:.3f}'
+    return count, points, label, result
 
 
 def clt_experiment():
