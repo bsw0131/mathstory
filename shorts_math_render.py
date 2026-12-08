@@ -14,7 +14,7 @@ from xml.etree import ElementTree
 
 from shorts_fonts import FAMILY, FONT_NAMES, find_font_directory
 from shorts_math import geometry_mark_paths, geometry_points_for, mathtext_formula, parallelogram_marks, parallelogram_points
-from shorts_statistics import chart_frame, paced_phase, previous_histogram, progressive_count, running_frame, sample_example_frame
+from shorts_statistics import STAT_COLORS, chart_frame, paced_phase, previous_histogram, progressive_count, running_frame, sample_example_frame
 from shorts_timing import stage_speech_phase
 
 
@@ -133,7 +133,7 @@ def render_manim(spec, output, horizontal, duration, animate):
             xmin, xmax = spec["x"]
             ymin, ymax = spec["y"]
             axes = Axes(x_range=[xmin, xmax, (xmax-xmin)/4], y_range=[ymin, ymax, (ymax-ymin)/4],
-                        x_length=canvas*0.77, y_length=2.45,
+                        x_length=canvas*0.83, y_length=2.57,
                         axis_config={"color": GUIDE, "stroke_width": 2, "include_tip": False}).shift(0.44 * UP)
             axes_label = self.label(spec["axis_label"], 20, canvas, GUIDE).move_to(1.10 * DOWN)
             self.add(axes, axes_label)
@@ -148,7 +148,7 @@ def render_manim(spec, output, horizontal, duration, animate):
                 self.show_running_statistics(spec, axes, canvas)
                 return
             if spec.get("curve"):
-                curve = VMobject(stroke_color=FOREGROUND, stroke_width=3)
+                curve = VMobject(stroke_color=STAT_COLORS["reference"], stroke_width=3)
                 curve.set_points_as_corners([axes.c2p(x, y) for x, y in spec["curve"]])
             times = spec["step_times"]
             label = VGroup()
@@ -210,7 +210,7 @@ def render_manim(spec, output, horizontal, duration, animate):
                             self.add(reminder)
                         else:
                             self.remove(reminder)
-                        bars = [Line(axes.c2p(x, base), axes.c2p(x, y), stroke_width=12, color="#78B7F0")
+                        bars = [Line(axes.c2p(x, base), axes.c2p(x, y), stroke_width=12, color=STAT_COLORS["sample"])
                                 for x, y in points if y != base]
                         if not points and "initial_observations" in stage:
                             count = progressive_count(0, stage["series_counts"][-1], paced_phase(spec, index, phase), animate)
@@ -707,10 +707,10 @@ def render_statistics_plot(spec, output, horizontal, duration, animate):
         import imageio_ffmpeg
         ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
     figure = plt.figure(figsize=(9.6, 5.4) if horizontal else (5.4, 9.6), dpi=100, facecolor=BACKGROUND)
-    axes = figure.add_axes([0.16, 0.415, 0.72, 0.295], facecolor=BACKGROUND)
+    axes = figure.add_axes([0.12, 0.405, 0.81, 0.313], facecolor=BACKGROUND)
     axes.set(xlim=spec["x"], ylim=spec["y"])
     axes.grid(color=GRID, alpha=0.7)
-    axes.tick_params(colors=GUIDE, labelsize=10)
+    axes.tick_params(colors=GUIDE, labelsize=11)
     for edge in axes.spines.values():
         edge.set_color(GUIDE)
     fonts = find_font_directory()
@@ -719,16 +719,17 @@ def render_statistics_plot(spec, output, horizontal, duration, animate):
     if spec.get("x_ticks"):
         axes.set_xticks([x for x, _ in spec["x_ticks"]], [name for _, name in spec["x_ticks"]])
     if spec.get("curve"):
-        reference_curve, = axes.plot(*zip(*spec["curve"]), color=FOREGROUND, linewidth=1.4, zorder=5, label="표준정규분포")
+        reference_curve, = axes.plot(*zip(*spec["curve"]), color=STAT_COLORS["reference"], linewidth=1.6,
+                                     zorder=5, label="표준정규분포")
         curve_legend = axes.legend(loc="upper right", prop=font, labelcolor=FOREGROUND, facecolor=BACKGROUND,
                                    edgecolor=GRID, fontsize=10)
     chart_title = figure.text(0.5, 0.77, spec.get("title", ""), ha="center", color=FOREGROUND, fontsize=17, fontproperties=font)
-    label = figure.text(0.16, 0.327, "", ha="left", color=ACCENT, fontsize=13, fontproperties=font)
+    label = figure.text(0.12, 0.327, "", ha="left", color=STAT_COLORS["estimate"], fontsize=14, fontproperties=font)
     chips = [figure.text(0.26+j*0.12, 0.795, "", ha="center", color=FOREGROUND, fontsize=14,
                          bbox={"boxstyle": "round,pad=0.26", "facecolor": "#21415B", "edgecolor": GUIDE},
                          visible=False) for j in range(5)]
-    average_label = figure.text(0.5, 0.748, "", ha="center", color=ACCENT, fontsize=13, fontproperties=font)
-    trace, = axes.plot([], [], color=ACCENT, linewidth=2.6)
+    average_label = figure.text(0.5, 0.748, "", ha="center", color=STAT_COLORS["estimate"], fontsize=17, fontproperties=font)
+    trace, = axes.plot([], [], color=STAT_COLORS["estimate"], linewidth=2.8)
     sample_dots, = axes.plot([], [], "o", color=ACCENT, markersize=5, zorder=7)
     shape_notes = [
         axes.annotate("작은 값 · 자주", xy=(-0.85, 0.76), xytext=(0.75, 0.82), textcoords="axes fraction",
@@ -744,7 +745,7 @@ def render_statistics_plot(spec, output, horizontal, duration, animate):
         coin = figure.text(0.5, 0.775, "", ha="center", color=FOREGROUND, fontsize=12, fontproperties=font,
                            bbox={"boxstyle": "circle,pad=0.45", "facecolor": "#694C28", "edgecolor": ACCENT})
         coin.set_visible(False)
-    reference = axes.axhline(0, color=GUIDE, linestyle="--", linewidth=1)
+    reference = axes.axhline(0, color=STAT_COLORS["reference"], linestyle="--", linewidth=1.2)
     stages = spec["stages"]
     starts = spec["step_times"]
     ends = [*starts[1:], duration]
@@ -769,6 +770,8 @@ def render_statistics_plot(spec, output, horizontal, duration, animate):
                     if j < len(example):
                         chip.set_text(example[j])
                 average_label.set_text(average)
+                emphasis = max(0, 1-abs(phase-.55)/.11) if stage.get("example_action") == "calculate" and animate else 0
+                average_label.set_fontsize(17 + emphasis*2)
                 chart_title.set_visible(not example)
                 sampled = stage.get("sample_x", [])[:len(example)]
                 sample_dots.set_data(sampled, [spec["y"][1]*0.035]*len(sampled))
@@ -799,7 +802,7 @@ def render_statistics_plot(spec, output, horizontal, duration, animate):
                         model = stage["points"]
                         width = (spec["x"][1]-spec["x"][0]) / len(model) * 0.82
                         bars = axes.bar([x for x, _ in model], [0]*len(model),
-                                        width=width, color="#599ED7", alpha=0.88)
+                                        width=width, color=STAT_COLORS["sample"], alpha=0.88)
                     for j, bar in enumerate(bars):
                         bar.set_height(points[j][1] if j < len(points) else 0)
                     if "initial_observations" in stage:
@@ -818,6 +821,7 @@ def render_statistics_plot(spec, output, horizontal, duration, animate):
                     _, points, display, result = running_frame(spec, i, phase, animate)
                     trace.set_data(*zip(*points))
                     marker.set_data([points[-1][0]], [points[-1][1]])
+                    marker.set_markersize(4 + (2*min(1, max(0, (phase-.75)*4)) if i == len(stages)-1 else 0))
                     label.set_text(display)
                     coin.set_visible(bool(result))
                     if result:
