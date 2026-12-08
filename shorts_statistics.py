@@ -124,12 +124,20 @@ def progressive_count(start, end, phase, animate=True, *, hold=0.12):
     return min(end, round(start * (end/start) ** progress))
 
 
+PACE_OPTIONS = ("표준", "천천히", "빠르게")
+
+
+def paced_phase(spec, index, phase):
+    pace = spec.get("stage_paces", {}).get(str(index), spec.get("pace", "표준"))
+    return min(1, max(0, phase)) ** {"천천히": 1.40, "빠르게": 0.72}.get(pace, 1)
+
+
 def running_frame(spec, stage_index, phase, animate=True):
     """Return the actual cumulative result at an accelerating playback position."""
     stage = spec["stages"][stage_index]
     end = stage["counts"][-1]
     start = spec["stages"][stage_index-1]["counts"][-1] if stage_index else 0
-    count = progressive_count(start, end, phase, animate,
+    count = progressive_count(start, end, paced_phase(spec, stage_index, phase), animate,
                               hold=0.17 if stage_index == len(spec["stages"])-1 else 0.005)
     total = spec["running_totals"][count-1]
     value = total / count
@@ -150,6 +158,7 @@ def running_frame(spec, stage_index, phase, animate=True):
 def chart_frame(spec, index, phase, animate=True):
     """Use observed histogram checkpoints or reveal verified values without interpolation."""
     stage = spec["stages"][index]
+    phase = paced_phase(spec, index, phase)
     if "series_counts" in stage:
         sizes = stage["series_counts"]
         desired = progressive_count(0, sizes[-1], phase, animate)
