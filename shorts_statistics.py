@@ -50,6 +50,32 @@ def statistics_hook(spec):
         return f"그래프가 가장 높은 곳  ·  x ≈ {x:g}", [stages[0]["points"]]
     return "시행을 늘리면?  ·  " + stages[-1]["caption"], [stages[-1]["points"]]
 
+
+def smooth_progress(value):
+    amount = min(1, max(0, value))
+    return amount*amount*(3-2*amount)
+
+
+def statistics_motion(spec, index, phase, animate):
+    """Choose motion from the verified relationships present in a chart stage."""
+    stage = spec["stages"][index]
+    if not animate:
+        return {"kind": "hold", "progress": 1}
+    phase = paced_phase(spec, index, phase)
+    action = stage.get("example_action")
+    if action == "draw":
+        step = min(len(stage["sample_example"]), phase*len(stage["sample_example"])/0.82)
+        return {"kind": "collect", "progress": 1 if phase >= .82 else smooth_progress(step % 1)}
+    if action == "calculate":
+        return {"kind": "combine", "progress": smooth_progress((phase-0.45)/0.35)}
+    if "running_totals" in spec:
+        return {"kind": "trace", "progress": smooth_progress(phase)}
+    if stage.get("reference") is not None:
+        return {"kind": "measure", "progress": smooth_progress(phase/0.48)}
+    if "series_counts" in stage:
+        return {"kind": "accumulate", "progress": smooth_progress(phase)}
+    return {"kind": "reveal", "progress": smooth_progress(phase)}
+
 def topic_for(text):
     skewed = re.search(r"한쪽|쏠리|쏠린|치우|꼬리|지수\s*분포", text)
     bell = re.search(r"종\s*모양|정규\s*분포", text)
