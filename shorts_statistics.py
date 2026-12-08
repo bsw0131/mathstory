@@ -415,4 +415,6 @@ def statistics_plan(text, *, title=""):
     titles = {"clt": "중심극한정리", "lln": "큰 수의 법칙", "monte": "몬테카를로 넓이 추정",
               "distribution": "확률분포", "descriptive": "자료의 중심과 산포"}
     spec = {"kind": "statistics", "topic": topic, "title": titles[topic], **chart}
+    if topic == "clt" and re.search(r"(?:흰색|하얀)\s*(?:종\s*모양|곡선|기준선)", text):
+        spec["reference_color"] = "#F5F6F8"
     return "\n".join(narration), narration, [{**spec, "stage": i} for i in range(len(narration))]
