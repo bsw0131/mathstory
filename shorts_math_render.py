@@ -738,10 +738,10 @@ def render_statistics_plot(spec, output, horizontal, duration, animate):
                                    edgecolor=GRID, fontsize=10)
     chart_title = figure.text(0.5, 0.77, spec.get("title", ""), ha="center", color=FOREGROUND, fontsize=17, fontproperties=font)
     label = figure.text(0.12, 0.327, "", ha="left", color=STAT_COLORS["estimate"], fontsize=14, fontproperties=font)
-    chips = [figure.text(0.26+j*0.12, 0.795, "", ha="center", color=FOREGROUND, fontsize=14,
+    chips = [figure.text(0.26+j*0.12, 0.757, "", ha="center", color=FOREGROUND, fontsize=14,
                          bbox={"boxstyle": "round,pad=0.26", "facecolor": "#21415B", "edgecolor": GUIDE},
                          visible=False) for j in range(5)]
-    average_label = figure.text(0.5, 0.748, "", ha="center", color=STAT_COLORS["estimate"], fontsize=17, fontproperties=font)
+    average_label = figure.text(0.5, 0.727, "", ha="center", color=STAT_COLORS["estimate"], fontsize=17, fontproperties=font)
     movers = [figure.text(0, 0, "●", ha="center", va="center", color=STAT_COLORS["estimate"], fontsize=12,
                           visible=False) for _ in range(5)]
     trace, = axes.plot([], [], color=STAT_COLORS["estimate"], linewidth=2.8)
@@ -798,9 +798,9 @@ def render_statistics_plot(spec, output, horizontal, duration, animate):
                         raw_left, raw_right = axes.get_xlim()
                         fraction = (stage["sample_x"][j]-raw_left)/(raw_right-raw_left) if i == changed else (stage["sample_x"][j]+1)/5
                         x0, y0 = .12+.81*fraction, .355
-                        x1, y1 = slot_x, .795
+                        x1, y1 = slot_x, .757
                     else:
-                        x0, y0, x1, y1 = slot_x, .795, .50, .748
+                        x0, y0, x1, y1 = slot_x, .757, .50, .727
                     actor.set_position((x0+(x1-x0)*progress, y0+(y1-y0)*progress))
                 average_label.set_text(average)
                 emphasis = max(0, 1-abs(phase-.55)/.11) if stage.get("example_action") == "calculate" and animate else 0
