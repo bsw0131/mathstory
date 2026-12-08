@@ -37,6 +37,11 @@ header .actions,.heading .actions{margin:0}
 .short .frame{aspect-ratio:9/16;max-width:230px;margin:auto}
 #empty{padding:48px 18px;text-align:center;border:1px dashed var(--line);border-radius:10px}
 small{color:var(--muted)}
+.workflow{margin:14px 0;padding:12px 16px}
+.workflow summary{cursor:pointer;color:var(--gold)}
+.export-options{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;margin-top:12px}
+.export-options label{margin:0;display:flex;align-items:center;gap:6px}
+.export-options input[type=checkbox]{width:auto}
 @media(max-width:940px){.scene{grid-template-columns:1fr}}
 @media(max-width:700px){.layout{grid-template-columns:1fr}main{padding-top:24px}}
 </style>
@@ -66,6 +71,18 @@ small{color:var(--muted)}
     <div class="heading">
       <h2 id="scene-heading">스토리보드 <small id="count"></small></h2>
       <div class="actions"><button id="generate">빈 장면 생성</button><button id="srt">SRT 자막</button><button id="video">WebM 영상</button></div>
+    </div>
+    <details class="panel workflow" open>
+      <summary>ChatGPT에서 이미지 만들기 · API 키 없이</summary>
+      <p>프롬프트를 복사해 ChatGPT에 붙여넣고, 생성한 그림을 내려받으세요. 파일을 <code>scene-001.png</code>, <code>scene-002.png</code>처럼 저장하면 장면 번호에 맞춰 배치됩니다.</p>
+      <div class="actions"><button id="copy-prompts">빈 장면 프롬프트 복사</button><button id="import-images">장면 이미지 일괄 배치</button></div>
+      <input id="batch-files" type="file" accept="image/png,image/jpeg,image/webp" multiple hidden>
+    </details>
+    <div class="export-options">
+      <label><input id="burn-captions" type="checkbox" checked>영상에 자막 표시</label>
+      <label><input id="motion" type="checkbox" checked>천천히 확대</label>
+      <button id="pick-audio">내레이션 파일 선택</button><small id="audio-name"></small><button id="clear-audio" hidden>음성 제거</button>
+      <input id="audio-file" type="file" accept="audio/*,.m4a" hidden>
     </div>
     <p role="status" id="status"></p>
     <p id="empty">대본을 입력하고 장면을 구성하면 여기에 표시됩니다.</p>
@@ -116,6 +133,7 @@ const example = [
 let scenes = [];
 let busy = false;
 let configured = false;
+let audioFile;
 const maxScenes = 120;
 const tell = message => { status.textContent = message; };
 
@@ -174,15 +192,7 @@ function wireScene(scene, index) {
   file.onchange = () => run(async () => {
     const selected = file.files[0];
     if (!selected) return;
-    if (!['image/jpeg', 'image/png', 'image/webp'].includes(selected.type) || selected.size > 10 * 1024 * 1024) {
-      throw Error('10MB 이하의 JPG, PNG 또는 WebP 이미지를 선택하세요.');
-    }
-    const data = await new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(reader.result);
-      reader.onerror = () => reject(Error('이미지 파일을 읽을 수 없습니다.'));
-      reader.readAsDataURL(selected);
-    });
+    const data = await readSceneImage(selected);
     await decodeImage(data);
     scene.image = data;
     tell('장면 ' + (index + 1) + ' 이미지를 불러왔습니다.');
@@ -210,7 +220,12 @@ function render() {
   board.replaceChildren(...scenes.map(wireScene));
   byId('empty').hidden = scenes.length > 0;
   byId('count').textContent = scenes.length ? '· ' + scenes.length + '개' : '';
-  byId('generate').disabled = !configured || !scenes.some(scene => !scene.image);
+  const hasEmptyScenes = scenes.some(scene => !scene.image);
+  byId('generate').hidden = !configured;
+  byId('generate').disabled = !hasEmptyScenes;
+  byId('copy-prompts').disabled = !hasEmptyScenes;
+  byId('import-images').disabled = !scenes.length;
+  for (const control of board.querySelectorAll('[data-action=image]')) control.hidden = !configured;
   byId('srt').disabled = !scenes.length;
   byId('video').disabled = !scenes.length || scenes.some(scene => !scene.image);
   byId('add').disabled = scenes.length >= maxScenes;
@@ -231,6 +246,23 @@ async function run(task) {
   }
 }
 
+function scenePrompt(scene) {
+  return [style, 'Project character and period notes: ' + context.value,
+    'Scene description: ' + (scene.prompt.trim() || scene.text.trim())].join('\n\n');
+}
+
+function readSceneImage(file) {
+  if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type) || file.size > 10 * 1024 * 1024) {
+    throw Error(file.name + ' · 10MB 이하의 JPG, PNG 또는 WebP 파일을 선택하세요.');
+  }
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(Error(file.name + ' 파일을 읽을 수 없습니다.'));
+    reader.readAsDataURL(file);
+  });
+}
+
 async function generate(items) {
   await run(async () => {
     let failed = 0;
@@ -244,7 +276,7 @@ async function generate(items) {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             format: format.value,
-            prompt: [style, 'Project character and period notes: ' + context.value, 'Scene description: ' + scene.prompt].join('\n\n')
+            prompt: scenePrompt(scene)
           })
         });
         const result = await response.json();
@@ -274,7 +306,7 @@ async function renderVideo() {
   if (!window.MediaRecorder || !HTMLCanvasElement.prototype.captureStream) {
     throw Error('Chrome 또는 Edge에서 영상을 내보내세요.');
   }
-  const mimeType = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm']
+  const mimeType = ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm']
     .find(type => MediaRecorder.isTypeSupported(type));
   if (!mimeType) throw Error('이 브라우저에서는 WebM을 내보낼 수 없습니다.');
   const canvas = document.createElement('canvas');
@@ -284,7 +316,25 @@ async function renderVideo() {
   const drawing = canvas.getContext('2d', { alpha: false });
   const stream = canvas.captureStream(30);
   let recorder;
+  let audioContext;
+  let narration;
   try {
+    if (audioFile) {
+      audioContext = new AudioContext();
+      await audioContext.resume();
+      let audio;
+      try { audio = await audioContext.decodeAudioData(await audioFile.arrayBuffer()); }
+      catch { throw Error('내레이션 파일을 읽을 수 없습니다. MP3 또는 WAV로 다시 선택해 주세요.'); }
+      const totalSeconds = scenes.reduce((total, scene) => total + scene.duration, 0);
+      if (audio.duration > totalSeconds + 0.05) {
+        throw Error('내레이션이 전체 장면보다 깁니다. 장면 재생 시간을 총 ' + Math.ceil(audio.duration) + '초 이상으로 늘려 주세요.');
+      }
+      const destination = audioContext.createMediaStreamDestination();
+      narration = audioContext.createBufferSource();
+      narration.buffer = audio;
+      narration.connect(destination);
+      destination.stream.getAudioTracks().forEach(track => stream.addTrack(track));
+    }
     recorder = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 4500000 });
     const chunks = [];
     const finished = new Promise(resolve => {
@@ -292,15 +342,47 @@ async function renderVideo() {
       recorder.onstop = () => resolve(chunks);
       recorder.onerror = () => resolve(null);
     });
-    const draw = image => {
-      const scale = Math.max(canvas.width / image.width, canvas.height / image.height);
+    const subtitleStyle = '700 ' + (portrait ? 38 : 34) + 'px system-ui, sans-serif';
+    const captionPages = scenes.map(scene => {
+      drawing.font = subtitleStyle;
+      const lines = [];
+      let line = '';
+      for (const letter of scene.text.trim()) {
+        if (letter === '\n' || drawing.measureText(line + letter).width > canvas.width * 0.83) {
+          if (line.trim()) lines.push(line.trim());
+          line = '';
+        }
+        if (letter !== '\n' && letter !== '\r') line += letter;
+      }
+      if (line.trim()) lines.push(line.trim());
+      return lines;
+    });
+    const draw = (image, index, progress) => {
+      const zoom = byId('motion').checked ? 1 + progress * 0.075 : 1;
+      const scale = Math.max(canvas.width / image.width, canvas.height / image.height) * zoom;
       const width = image.width * scale;
       const height = image.height * scale;
       drawing.drawImage(image, (canvas.width - width) / 2, (canvas.height - height) / 2, width, height);
+      if (!byId('burn-captions').checked || !captionPages[index].length) return;
+      const lines = captionPages[index];
+      const pages = Math.ceil(lines.length / 2);
+      const page = Math.min(pages - 1, Math.floor(progress * pages)) * 2;
+      const visible = lines.slice(page, page + 2);
+      drawing.font = subtitleStyle;
+      drawing.textAlign = 'center';
+      drawing.textBaseline = 'middle';
+      const boxWidth = Math.max(...visible.map(line => drawing.measureText(line).width)) + 40;
+      const boxHeight = visible.length * 47 + 14;
+      const boxTop = canvas.height * 0.9 - boxHeight;
+      drawing.fillStyle = 'rgba(0,0,0,.78)';
+      drawing.fillRect((canvas.width - boxWidth) / 2, boxTop, boxWidth, boxHeight);
+      drawing.fillStyle = 'white';
+      visible.forEach((line, row) => drawing.fillText(line, canvas.width / 2, boxTop + 30 + row * 47));
     };
     let image = await decodeImage(scenes[0].image);
-    draw(image);
+    draw(image, 0, 0);
     recorder.start(1000);
+    narration?.start();
     for (const [index, scene] of scenes.entries()) {
       if (recorder.state !== 'recording') throw Error('영상 녹화가 중단되었습니다.');
       tell('영상 렌더링 중 · ' + (index + 1) + ' / ' + scenes.length + ' · 탭을 열어 두세요.');
@@ -309,8 +391,9 @@ async function renderVideo() {
       await new Promise(resolve => {
         const started = performance.now();
         function frame() {
-          draw(image);
-          if (performance.now() - started >= scene.duration * 1000) resolve();
+          const progress = Math.min(1, (performance.now() - started) / (scene.duration * 1000));
+          draw(image, index, progress);
+          if (progress >= 1) resolve();
           else requestAnimationFrame(frame);
         }
         frame();
@@ -326,6 +409,7 @@ async function renderVideo() {
   } finally {
     if (recorder?.state === 'recording') recorder.stop();
     stream.getTracks().forEach(track => track.stop());
+    if (audioContext) await audioContext.close();
   }
 }
 
@@ -348,6 +432,55 @@ byId('split').onclick = () => {
 byId('add').onclick = () => { scenes.push(makeScene()); render(); };
 format.onchange = render;
 byId('generate').onclick = () => generate(scenes.filter(scene => !scene.image));
+byId('copy-prompts').onclick = () => run(async () => {
+  const ratio = format.value === 'short' ? '세로 9:16' : '가로 16:9';
+  const parts = scenes.flatMap((scene, index) => scene.image ? [] : [
+    '장면 ' + String(index + 1).padStart(3, '0') + '\n' + scenePrompt(scene)
+  ]);
+  const instructions = '아래 목록은 수학사 영상 스토리보드야. ' + ratio +
+    ' 비율의 일러스트를 장면마다 독립된 그림으로 만들어 줘. 여러 장면을 한 이미지에 합치지 말고, 한 응답에서 한 장면씩 생성해. ' +
+    '목록의 첫 장면부터 시작하고 내가 다음이라고 하면 다음 번호를 생성해. 장면 번호는 그림 밖 채팅에 적어 줘.';
+  await navigator.clipboard.writeText([instructions, ...parts].join('\n\n'));
+  tell(parts.length + '개 장면 프롬프트를 복사했습니다.');
+});
+byId('import-images').onclick = () => byId('batch-files').click();
+byId('batch-files').onchange = event => {
+  const files = Array.from(event.target.files);
+  event.target.value = '';
+  if (!files.length) return;
+  run(async () => {
+    const assignments = new Map();
+    for (const file of files) {
+      const match = /^scene-(\d{1,3})\.(png|jpe?g|webp)$/i.exec(file.name);
+      const index = match ? Number(match[1]) - 1 : -1;
+      if (!scenes[index] || assignments.has(index)) {
+        throw Error(file.name + ' · 각 파일에 서로 다른 유효한 장면 번호를 지정해 주세요. 예: scene-001.png');
+      }
+      assignments.set(index, file);
+    }
+    if (Array.from(assignments.keys()).some(index => scenes[index].image) &&
+        !confirm('해당 장면의 기존 이미지를 바꿀까요?')) return;
+    const loaded = [];
+    for (const [index, file] of assignments) {
+      const image = await readSceneImage(file);
+      await decodeImage(image);
+      loaded.push([index, image]);
+    }
+    for (const [index, image] of loaded) scenes[index].image = image;
+    tell(loaded.length + '개 이미지를 장면에 배치했습니다.');
+  });
+};
+byId('pick-audio').onclick = () => byId('audio-file').click();
+byId('audio-file').onchange = event => {
+  audioFile = event.target.files[0];
+  byId('audio-name').textContent = audioFile?.name ?? '';
+  byId('pick-audio').textContent = audioFile ? '내레이션 파일 교체' : '내레이션 파일 선택';
+  byId('clear-audio').hidden = !audioFile;
+};
+byId('clear-audio').onclick = () => {
+  byId('audio-file').value = '';
+  byId('audio-file').dispatchEvent(new Event('change'));
+};
 byId('video').onclick = () => run(renderVideo);
 byId('srt').onclick = () => {
   let elapsed = 0;
