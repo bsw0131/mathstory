@@ -14,7 +14,7 @@ from xml.etree import ElementTree
 
 from shorts_fonts import FAMILY, FONT_NAMES, find_font_directory
 from shorts_math import geometry_mark_paths, geometry_points_for, mathtext_formula, parallelogram_marks, parallelogram_points
-from shorts_statistics import chart_frame, paced_phase, progressive_count, running_frame
+from shorts_statistics import chart_frame, paced_phase, previous_histogram, progressive_count, running_frame
 from shorts_timing import stage_speech_phase
 
 
@@ -152,7 +152,9 @@ def render_manim(spec, output, horizontal, duration, animate):
             label = VGroup()
             guide = VGroup()
             chart = VGroup()
-            self.add(chart, label, guide)
+            prior = VGroup()
+            reminder = self.label("이전 표본 분포", 18, canvas, GUIDE).move_to(1.65 * UP)
+            self.add(prior, chart, label, guide)
             last = None
             for index, (stage, start, end) in enumerate(zip(spec["stages"], times, [*times[1:], duration])):
                 self.hold_until(start)
@@ -171,6 +173,14 @@ def render_manim(spec, output, horizontal, duration, animate):
                     label.become(VGroup(self.label(display, 27, canvas - 0.18, ACCENT).move_to(1.72 * DOWN)))
                     if spec["view"] == "bars":
                         base = max(ymin, min(0, ymax))
+                        history, opacity = previous_histogram(spec, index, phase, animate)
+                        prior.become(VGroup(*(Line(axes.c2p(x, base), axes.c2p(x, y), stroke_width=12,
+                                                    color=GUIDE).set_opacity(opacity)
+                                              for x, y in history if y != base)))
+                        if history:
+                            self.add(reminder)
+                        else:
+                            self.remove(reminder)
                         bars = [Line(axes.c2p(x, base), axes.c2p(x, y), stroke_width=12, color="#78B7F0")
                                 for x, y in points if y != base]
                         if not points and "initial_observations" in stage:
@@ -198,6 +208,9 @@ def render_manim(spec, output, horizontal, duration, animate):
             unit = self.label("회", 24, 0.6)
             metric = self.label(spec["stages"][0]["metric"], 22, canvas-0.2)
             row = VGroup(tally, unit, metric, number)
+            baseline = 1.72 * DOWN
+            unit.move_to(baseline + 0.22 * canvas * LEFT)
+            metric.move_to(baseline + 0.02 * canvas * RIGHT)
             initial = ("앞면", "뒷면") if spec["trial_kind"] == "coin" else (
                 tuple(f"{n}눈" for n in range(1, 7)) if spec["trial_kind"] == "dice" else ("곡선 아래", "곡선 위"))
             messages = [self.label(word, 25, 1.6).move_to(1.76 * UP) for word in initial]
@@ -214,7 +227,8 @@ def render_manim(spec, output, horizontal, duration, animate):
                     marker.move_to(coords[-1])
                     tally.set_value(count)
                     number.set_value(points[-1][1])
-                    row.arrange(RIGHT, buff=0.12).move_to(1.72 * DOWN)
+                    tally.move_to(baseline + 0.25 * canvas * LEFT, aligned_edge=RIGHT)
+                    number.move_to(baseline + 0.40 * canvas * RIGHT, aligned_edge=RIGHT)
                     for word, item in zip(initial, messages):
                         if result == word:
                             self.add(item)
@@ -417,9 +431,9 @@ def render_manim(spec, output, horizontal, duration, animate):
                     if matching and isinstance(area, MathTex):
                         self.play(TransformMatchingTex(area, target), run_time=transition, rate_func=smooth)
                     else:
-                        # Interpolating a whole SVG can briefly turn a sign or superscript into another glyph.
-                        self.play(FadeOut(area), run_time=transition / 2)
-                        self.play(FadeIn(target), run_time=transition / 2)
+                        # Replace the verified expression in the same frame, keeping the diagram visible.
+                        self.remove(area)
+                        self.add(target)
                     area = target
                 else:
                     area.become(target)
@@ -469,11 +483,10 @@ def render_manim(spec, output, horizontal, duration, animate):
                         actions.append(self.camera.frame.animate.scale(0.94).shift(0.10 * DOWN))
                     self.play(*actions, run_time=transition, rate_func=smooth)
                 else:
-                    self.play(FadeOut(current), *hide_label, run_time=transition * 0.42, rate_func=smooth)
-                    actions = [FadeIn(target, shift=0.04 * UP), *show_label]
+                    actions = [FadeOut(current), FadeIn(target, shift=0.04 * UP), *hide_label, *show_label]
                     if final:
                         actions.append(self.camera.frame.animate.scale(0.96).shift(0.08 * DOWN))
-                    self.play(*actions, run_time=transition * 0.58, rate_func=smooth)
+                    self.play(*actions, run_time=transition, rate_func=smooth)
                     current = target
                 label = next_label
 
@@ -613,7 +626,7 @@ def render_matplotlib(spec, output, horizontal, duration, animate):
                 actual = current.get_window_extent().width
                 if actual > width * 0.86:
                     current.set_fontsize(32 * width * 0.86 / actual)
-                stages = [(0.25, 0.05), (0.65, 0.07), (1, length - 0.12)] if animate and length >= 0.21 else [(1, length)]
+                stages = [(1, length)]
                 for opacity, hold in stages:
                     current.set_alpha(opacity)
                     fig.canvas.draw()
@@ -682,7 +695,7 @@ def render_statistics_plot(spec, output, horizontal, duration, animate):
                     edgecolor=GRID, fontsize=10)
     if spec.get("title"):
         figure.text(0.5, 0.76, spec["title"], ha="center", color=FOREGROUND, fontsize=17, fontproperties=font)
-    label = figure.text(0.5, 0.29, "", ha="center", color=ACCENT, fontsize=15, fontproperties=font)
+    label = figure.text(0.16, 0.29, "", ha="left", color=ACCENT, fontsize=14, fontproperties=font)
     trace, = axes.plot([], [], color=ACCENT, linewidth=2.6)
     running = "running_totals" in spec
     if running:
@@ -698,6 +711,8 @@ def render_statistics_plot(spec, output, horizontal, duration, animate):
     changed = -1
     if any("initial_observations" in stage for stage in stages):
         observations, = axes.plot([], [], "o", color=ACCENT, markersize=4, zorder=6)
+        ghost, = axes.plot([], [], color=GUIDE, linewidth=1.4, drawstyle="steps-mid")
+        previous_label = figure.text(0.16, 0.735, "", ha="left", color=GUIDE, fontsize=10, fontproperties=font)
     fps = 24
     writer = FFMpegWriter(fps=fps, codec="libx264", extra_args=["-preset", "veryfast", "-pix_fmt", "yuv420p"])
     try:
@@ -728,6 +743,14 @@ def render_statistics_plot(spec, output, horizontal, duration, animate):
                         count = progressive_count(0, stage["series_counts"][-1], paced_phase(spec, i, phase), animate)
                         seeds = stage["initial_observations"][:count] if not points else []
                         observations.set_data(seeds, [spec["y"][1]*0.035]*len(seeds))
+                        history, opacity = previous_histogram(spec, i, phase, animate)
+                        if history:
+                            ghost.set_data(*zip(*history))
+                            ghost.set_alpha(opacity)
+                            previous_label.set_text("이전 표본 분포")
+                        else:
+                            ghost.set_data([], [])
+                            previous_label.set_text("")
                 if running:
                     _, points, display, result = running_frame(spec, i, phase, animate)
                     trace.set_data(*zip(*points))
