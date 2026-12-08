@@ -61,7 +61,7 @@ def narrated_stage_passages(script, planned):
 
 def clt_stage_passages(script, planned):
     """Keep the introduction, draw, average, repetition and comparison in narration order."""
-    if len(planned) != 5:
+    if len(planned) not in (5, 6):
         return narrated_stage_passages(script, planned)
     draw = re.search(r"(?:이번에는|이제는|이제|다음에는)\s+한\s*번에\s*(?:다섯|5)\s*개", script)
     if draw:
@@ -73,7 +73,14 @@ def clt_stage_passages(script, planned):
                 repeat_at = average_at + repeated.start()
                 compare = re.search(r"(?:이제|이번에는|다음에는)\s*한\s*번에\s*(?:서른|30)\s*개", script[repeat_at:])
                 if compare:
-                    boundaries = (0, draw.start(), average_at, repeat_at, repeat_at + compare.start(), len(script))
+                    compare_at = repeat_at + compare.start()
+                    boundaries = [0, draw.start(), average_at, repeat_at, compare_at]
+                    if len(planned) == 6:
+                        end_of_intro = re.search(r"[.?!。]\s+", script[compare_at:])
+                        if not end_of_intro:
+                            return narrated_stage_passages(script, planned)
+                        boundaries.append(compare_at + end_of_intro.end())
+                    boundaries.append(len(script))
                     return [script[a:b].strip() for a,b in zip(boundaries, boundaries[1:])]
     return narrated_stage_passages(script, planned)
 
