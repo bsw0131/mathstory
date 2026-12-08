@@ -655,7 +655,7 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
                     draw(pencil_outline([a, b], 4 if kind != "highlight" else 7), colors[kind], start=start, end=end)
 
     def text(y, size, value, *, x=522, color=PAPER_WHITE, start=0, end=frames, type_on=False, accent=None,
-             fade_out=0, settle=False):
+             fade_in=True, fade_out=0, settle=False):
         full = ass_text(value)
         size = min(size, int(size * 822 / max(822, caption_width(value) * size / CAPTION_FONT_SIZE)))
         tags = fr"{{\an5\pos({x},{y})\fs{size}\bord0\shad0\c&H{color}&}}"
@@ -668,9 +668,23 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
         if accent:
             highlighted = ass_text(accent)
             full = full.replace(highlighted, fr"{{\c&H{WARM_ORANGE}&}}{highlighted}{{\c&H{color}&}}")
-        fade = fr"{{\fad({0 if duration else 140},{fade_out})}}" if window else ""
+        fade = fr"{{\fad({140 if fade_in and not duration else 0},{fade_out})}}" if window and (fade_in or fade_out) else ""
         zoom = r"{\fscx96\fscy96\t(0,240,\fscx103\fscy103)\t(240,430,\fscx100\fscy100)}" if window and settle else ""
         emit(2, start + duration, end, tags + fade + zoom + full)
+
+    def counter(y, x, updates, *, slots, color=PAPER_WHITE, size=59, spacing=35):
+        """Keep unchanged glyphs alive while replacing only the digits that changed."""
+        from itertools import groupby
+
+        padded = [(start, end, value.rjust(slots)) for start, end, value in updates]
+        for index in range(slots):
+            for glyph, group in groupby(padded, key=lambda row: row[2][index]):
+                begin, end, _ = next(group)
+                for _, end, _ in group:
+                    pass
+                if glyph != " ":
+                    position = x + round((index - (slots-1)/2)*spacing)
+                    text(y, size, glyph, x=position, color=color, start=begin, end=end, fade_in=False)
 
     def trace(vertices, start, steps):
         points = pencil_points(vertices)
@@ -801,7 +815,7 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
                     draw(" ".join(paths), WARM_ORANGE, start=start, end=end)
                 x, y = point(*visible[-1])
                 draw(rectangle(x-4, y-4, x+4, y+4), WARM_ORANGE, start=start, end=end)
-                text(bottom+193, 56, label, color=WARM_ORANGE, start=start, end=end)
+                text(bottom+193, 56, label, color=WARM_ORANGE, start=start, end=end, fade_in=False)
                 if result:
                     text(top-54, 43, result, color=PAPER_WHITE, start=start, end=end)
         else:
@@ -830,7 +844,7 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
                     paths = [pencil_outline([point(*a), point(*b)], 6) for a, b in zip(values, values[1:]) if a != b]
                     if paths:
                         draw(" ".join(paths), WARM_ORANGE, start=start, end=end)
-                text(bottom+193, 56, label, color=WARM_ORANGE, start=start, end=end)
+                text(bottom+193, 56, label, color=WARM_ORANGE, start=start, end=end, fade_in=False)
         reference = stage.get("reference", lines.get("reference"))
         if reference is not None:
             dashed(point(xmin, reference), point(xmax, reference), 0)
@@ -874,6 +888,7 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
                     bursts.append((count, i * frames // steps))
             inside = 0
             shown = 0
+            hit_updates, count_updates, estimate_updates = [], [], []
             for (count, start), (_, end) in zip(bursts, [*bursts[1:], (total, frames)]):
                 markers = {True: [], False: []}
                 for x, y, hit in samples[shown:count]:
@@ -885,9 +900,15 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
                 for hit, shapes in markers.items():
                     for i in range(0, len(shapes), 200):
                         draw(" ".join(shapes[i:i+200]), "83D6FF" if hit else "F5A083", start=start)
-                text(1206, 47, f"원 안 {inside:,}개  /  전체 {count:,}개", start=start, end=end)
-                text(1303, 69, f"π ≈ 4 × {inside:,}/{count:,} = {4 * inside / count:.4f}",
-                     color=WARM_ORANGE, start=start, end=end)
+                hit_updates.append((start, end, f"{inside:,}"))
+                count_updates.append((start, end, f"{count:,}"))
+                estimate_updates.append((start, end, f"{4 * inside / count:.4f}"))
+            for x, heading in ((275, "원 안"), (508, "전체"), (761, "π 추정값")):
+                text(1178, 38, heading, x=x, color=MUTED_LABEL, fade_in=False)
+            counter(1248, 275, hit_updates, slots=6)
+            counter(1248, 508, count_updates, slots=6)
+            counter(1248, 761, estimate_updates, slots=6, color=WARM_ORANGE)
+            text(1326, 41, "π ≈ 4 × (원 안의 점 ÷ 전체 점)", color=MUTED_LABEL, fade_in=False)
     elif variant == "parallelogram":
         stage = lines["stage"]
         shear = 1.35 / math.sqrt(3)
