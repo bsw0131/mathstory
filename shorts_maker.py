@@ -889,7 +889,7 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
         reference = stage.get("reference", lines.get("reference"))
         if reference is not None:
             dashed(point(xmin, reference), point(xmax, reference), 0)
-        curve = lines.get("curve", [])
+        curve = lines.get("curve", []) if stage.get("show_reference", True) else []
         for a, b in zip(curve, curve[1:]):
             draw(pencil_outline([point(*a), point(*b)], 4), PAPER_WHITE)
         ticks = lines.get("x_ticks", [[xmin, f"{xmin:g}"], [xmax, f"{xmax:g}"]])
