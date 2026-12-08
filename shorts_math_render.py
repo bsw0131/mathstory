@@ -14,7 +14,7 @@ from xml.etree import ElementTree
 
 from shorts_fonts import FAMILY, FONT_NAMES, find_font_directory
 from shorts_math import geometry_mark_paths, geometry_points_for, mathtext_formula, parallelogram_marks, parallelogram_points
-from shorts_statistics import STAT_COLORS, chart_frame, paced_phase, previous_histogram, progressive_count, running_frame, sample_example_frame
+from shorts_statistics import STAT_COLORS, chart_frame, paced_phase, previous_histogram, progressive_count, running_frame, sample_example_frame, statistics_motion
 from shorts_timing import stage_speech_phase
 
 
@@ -184,7 +184,10 @@ def render_manim(spec, output, horizontal, duration, animate):
                     phase = stage_speech_phase(spec, index, phase*(end-start), end-start)
                     points, display = chart_frame(spec, index, phase, animate)
                     example, average = sample_example_frame(stage, phase, animate)
-                    key = (index, len(points), display, len(example), average)
+                    movement = statistics_motion(spec, index, phase, animate)
+                    progress = movement["progress"]
+                    key = (index, len(points), display, len(example), average,
+                           round(progress, 3) if example else 0)
                     if key == last:
                         return
                     last = key
@@ -193,6 +196,16 @@ def render_manim(spec, output, horizontal, duration, animate):
                              for i, value in enumerate(example)]
                     if average:
                         chips.append(self.label(average, 22, canvas - 0.22, ACCENT).move_to(1.73*UP))
+                    if example and movement["kind"] in {"collect", "combine"}:
+                        if movement["kind"] == "collect" and progress < 0.97:
+                            j = len(example)-1
+                            start = axes.c2p(stage["sample_x"][j], ymin) + 0.36*DOWN
+                            end = 2.08*UP + (j-2)*0.61*RIGHT
+                            chips.append(Dot((1-progress)*start+progress*end, radius=0.05, color=ACCENT))
+                        elif movement["kind"] == "combine" and 0 < progress < 1:
+                            end = 1.73*UP
+                            chips.extend(Dot((1-progress)*(2.08*UP+(j-2)*0.61*RIGHT)+progress*end,
+                                             radius=0.04, color=ACCENT) for j in range(len(example)))
                     cards.become(VGroup(*chips))
                     hints = [Dot(axes.c2p(x, ymin) + 0.36 * DOWN, radius=0.05, color=ACCENT)
                              for x in stage.get("sample_x", [])[:len(example)] if xmin <= x <= xmax]
@@ -729,6 +742,8 @@ def render_statistics_plot(spec, output, horizontal, duration, animate):
                          bbox={"boxstyle": "round,pad=0.26", "facecolor": "#21415B", "edgecolor": GUIDE},
                          visible=False) for j in range(5)]
     average_label = figure.text(0.5, 0.748, "", ha="center", color=STAT_COLORS["estimate"], fontsize=17, fontproperties=font)
+    movers = [figure.text(0, 0, "●", ha="center", va="center", color=STAT_COLORS["estimate"], fontsize=12,
+                          visible=False) for _ in range(5)]
     trace, = axes.plot([], [], color=STAT_COLORS["estimate"], linewidth=2.8)
     sample_dots, = axes.plot([], [], "o", color=ACCENT, markersize=6, zorder=7,
                             transform=axes.get_xaxis_transform(), clip_on=False)
@@ -746,7 +761,7 @@ def render_statistics_plot(spec, output, horizontal, duration, animate):
         coin = figure.text(0.5, 0.775, "", ha="center", color=FOREGROUND, fontsize=12, fontproperties=font,
                            bbox={"boxstyle": "circle,pad=0.45", "facecolor": "#694C28", "edgecolor": ACCENT})
         coin.set_visible(False)
-    reference = axes.axhline(0, color=STAT_COLORS["reference"], linestyle="--", linewidth=1.2)
+    reference, = axes.plot([], [], color=STAT_COLORS["reference"], linestyle="--", linewidth=1.4)
     stages = spec["stages"]
     starts = spec["step_times"]
     ends = [*starts[1:], duration]
@@ -766,10 +781,27 @@ def render_statistics_plot(spec, output, horizontal, duration, animate):
                 stage = stages[i]
                 phase = stage_speech_phase(spec, i, now-starts[i], ends[i]-starts[i]) if animate else 1
                 example, average = sample_example_frame(stage, phase, animate)
+                movement = statistics_motion(spec, i, phase, animate)
+                progress = movement["progress"]
                 for j, chip in enumerate(chips):
                     chip.set_visible(j < len(example))
                     if j < len(example):
                         chip.set_text(example[j])
+                for j, actor in enumerate(movers):
+                    visible = (movement["kind"] == "collect" and j == len(example)-1 and progress < .97
+                               or movement["kind"] == "combine" and j < len(example) and 0 < progress < 1)
+                    actor.set_visible(visible)
+                    if not visible:
+                        continue
+                    slot_x = .26+j*.12
+                    if movement["kind"] == "collect":
+                        raw_left, raw_right = axes.get_xlim()
+                        fraction = (stage["sample_x"][j]-raw_left)/(raw_right-raw_left) if i == changed else (stage["sample_x"][j]+1)/5
+                        x0, y0 = .12+.81*fraction, .355
+                        x1, y1 = slot_x, .795
+                    else:
+                        x0, y0, x1, y1 = slot_x, .795, .50, .748
+                    actor.set_position((x0+(x1-x0)*progress, y0+(y1-y0)*progress))
                 average_label.set_text(average)
                 emphasis = max(0, 1-abs(phase-.55)/.11) if stage.get("example_action") == "calculate" and animate else 0
                 average_label.set_fontsize(17 + emphasis*2)
@@ -794,9 +826,12 @@ def render_statistics_plot(spec, output, horizontal, duration, animate):
                         curve_legend.set_visible(visible)
                     guide = stage.get("reference", spec.get("reference"))
                     reference.set_visible(guide is not None)
-                    if guide is not None:
-                        reference.set_ydata([guide, guide])
                     changed = i
+                guide = stage.get("reference", spec.get("reference"))
+                if guide is not None:
+                    left, right = axes.get_xlim()
+                    sweep = progress if movement["kind"] == "measure" else 1
+                    reference.set_data([left, left+(right-left)*sweep], [guide, guide])
                 if spec["view"] == "bars":
                     points, display = chart_frame(spec, i, phase, animate)
                     label.set_text(display)
