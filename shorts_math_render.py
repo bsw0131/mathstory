@@ -135,9 +135,12 @@ def render_manim(spec, output, horizontal, duration, animate):
             axes = Axes(x_range=[xmin, xmax, (xmax-xmin)/4], y_range=[ymin, ymax, (ymax-ymin)/4],
                         x_length=canvas*0.77, y_length=2.45,
                         axis_config={"color": GUIDE, "stroke_width": 2, "include_tip": False}).shift(0.44 * UP)
-            self.add(axes, self.label(spec["axis_label"], 20, canvas, GUIDE).move_to(1.10 * DOWN))
+            axes_label = self.label(spec["axis_label"], 20, canvas, GUIDE).move_to(1.10 * DOWN)
+            self.add(axes, axes_label)
+            ticks = VGroup()
             for value, label in spec.get("x_ticks", [[xmin, f"{xmin:g}"], [xmax, f"{xmax:g}"]]):
-                self.add(self.label(label, 18, 1, GUIDE).next_to(axes.c2p(value, ymin), DOWN, buff=0.08))
+                ticks.add(self.label(label, 18, 1, GUIDE).next_to(axes.c2p(value, ymin), DOWN, buff=0.08))
+            self.add(ticks)
             for i in range(5):
                 value = ymin + i*(ymax-ymin)/4
                 self.add(self.label(f"{value:.2g}", 15, 0.48, GUIDE).next_to(axes.c2p(xmin, value), LEFT, buff=0.06))
@@ -153,11 +156,20 @@ def render_manim(spec, output, horizontal, duration, animate):
             chart = VGroup()
             prior = VGroup()
             cards = VGroup()
+            examples = VGroup()
             reminder = self.label("이전 표본 분포", 18, canvas, GUIDE).move_to(1.65 * UP)
-            self.add(prior, chart, label, guide, cards)
+            self.add(prior, chart, label, guide, cards, examples)
+            raw_ticks = VGroup(*(self.label(str(i), 18, 0.55, GUIDE).next_to(axes.c2p(i-1, ymin), DOWN, buff=0.08)
+                                 for i in range(6))) if any(stage.get("raw_axis") for stage in spec["stages"]) else None
             last = None
             for index, (stage, start, end) in enumerate(zip(spec["stages"], times, [*times[1:], duration])):
                 self.hold_until(start)
+                if raw_ticks is not None:
+                    raw = stage.get("raw_axis", False)
+                    self.remove(raw_ticks, ticks)
+                    self.add(raw_ticks if raw else ticks)
+                    axes_label.become(self.label("뽑힌 숫자" if raw else spec["axis_label"], 20, canvas, GUIDE)
+                                      .move_to(1.10 * DOWN))
                 if spec.get("curve"):
                     if stage.get("show_reference", True):
                         self.add(curve)
@@ -182,6 +194,12 @@ def render_manim(spec, output, horizontal, duration, animate):
                     if average:
                         chips.append(self.label(average, 22, canvas - 0.22, ACCENT).move_to(1.73*UP))
                     cards.become(VGroup(*chips))
+                    hints = [Dot(axes.c2p(x, ymax*0.035), radius=0.05, color=ACCENT)
+                             for x in stage.get("sample_x", [])[:len(example)] if xmin <= x <= xmax]
+                    if stage.get("explain_shape"):
+                        hints.extend((self.label("작은 값 · 자주", 19, 1.65, ACCENT).move_to(axes.c2p(-0.18, ymax*0.76)),
+                                      self.label("큰 값 · 드물게", 19, 1.65, GUIDE).move_to(axes.c2p(2.25, ymax*0.24))))
+                    examples.become(VGroup(*hints))
                     if spec["view"] == "bars":
                         base = max(ymin, min(0, ymax))
                         history, opacity = previous_histogram(spec, index, phase, animate)
@@ -711,6 +729,15 @@ def render_statistics_plot(spec, output, horizontal, duration, animate):
                          visible=False) for j in range(5)]
     average_label = figure.text(0.5, 0.748, "", ha="center", color=ACCENT, fontsize=13, fontproperties=font)
     trace, = axes.plot([], [], color=ACCENT, linewidth=2.6)
+    sample_dots, = axes.plot([], [], "o", color=ACCENT, markersize=5, zorder=7)
+    shape_notes = [
+        axes.annotate("작은 값 · 자주", xy=(-0.85, 0.76), xytext=(0.75, 0.82), textcoords="axes fraction",
+                      ha="right", color=ACCENT, fontproperties=font, fontsize=10,
+                      arrowprops={"arrowstyle": "->", "color": ACCENT}),
+        axes.annotate("큰 값 · 드물게", xy=(2.0, 0.035), xytext=(0.93, 0.36), textcoords="axes fraction",
+                      ha="right", color=GUIDE, fontproperties=font, fontsize=10,
+                      arrowprops={"arrowstyle": "->", "color": GUIDE}),
+    ] if any(stage.get("explain_shape") for stage in spec["stages"]) else []
     running = "running_totals" in spec
     if running:
         marker, = axes.plot([], [], "o", color=ACCENT, markersize=4)
@@ -743,7 +770,18 @@ def render_statistics_plot(spec, output, horizontal, duration, animate):
                         chip.set_text(example[j])
                 average_label.set_text(average)
                 chart_title.set_visible(not example)
+                sampled = stage.get("sample_x", [])[:len(example)]
+                sample_dots.set_data(sampled, [spec["y"][1]*0.035]*len(sampled))
                 if i != changed:
+                    if shape_notes:
+                        raw = stage.get("raw_axis", False)
+                        axes.set_xlim((-1, 4) if raw else spec["x"])
+                        axes.set_xticks(range(-1, 5) if raw else range(-4, 5, 2),
+                                        range(6) if raw else range(-4, 5, 2))
+                        axes.set_xlabel("뽑힌 숫자" if raw else spec["axis_label"],
+                                        color=FOREGROUND, fontproperties=font, labelpad=7)
+                        for note in shape_notes:
+                            note.set_visible(stage.get("explain_shape", False))
                     label.set_text(stage["caption"])
                     if spec.get("curve"):
                         visible = stage.get("show_reference", True)
