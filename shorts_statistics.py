@@ -191,9 +191,12 @@ def sample_example_frame(stage, phase, animate=True):
     values = stage.get("sample_example", [])
     if not values:
         return (), ""
-    count = min(len(values), 1 + int(phase*len(values)/0.62)) if animate else len(values)
-    average = f'합계 ÷ {len(values)}  →  평균 ≈ {stage["example_mean"]}' if not animate or phase >= 0.66 else ""
-    return values[:count], average
+    if stage.get("example_action") == "draw":
+        count = min(len(values), 1 + int(phase*len(values)/0.82)) if animate else len(values)
+        return values[:count], f"뽑은 값 {count}/{len(values)}개"
+    if animate and phase < 0.45:
+        return values, f'다섯 값을 더하면 약 {stage["example_total"]}'
+    return values, f'{stage["example_total"]} ÷ {len(values)}  ≈  {stage["example_mean"]}'
 
 
 def clt_experiment():
@@ -209,11 +212,20 @@ def clt_experiment():
             average = math.fsum(example) / n
             if not math.isclose((average-1)*math.sqrt(n), standardized[0], abs_tol=1e-12):
                 raise ArithmeticError("시각화할 다섯 표본의 평균이 시뮬레이션과 다릅니다.")
-            stages.append({"points": stages[-1]["points"], "caption": "",
-                           "sample_example": [f"{value:.2f}" for value in example],
-                           "example_mean": f"{average:.2f}", "show_immediately": True,
-                           "show_reference": False})
-            narration.append("이번에는 같은 분포에서 한 번에 다섯 개를 뽑습니다. 다섯 값을 더해 5로 나누고, 이렇게 구한 평균 하나를 기록합니다.")
+            shown = [f"{value:.2f}" for value in example]
+            total = sum(map(Fraction, shown))
+            if not math.isclose(float(total)/n, average, abs_tol=0.005):
+                raise ArithmeticError("화면에 표시한 반올림 값이 표본평균과 맞지 않습니다.")
+            sample_stage = {"points": stages[-1]["points"], "caption": "",
+                            "sample_example": shown, "sample_x": [value-1 for value in example],
+                            "example_total": f"{float(total):.2f}", "example_mean": f"{average:.2f}",
+                            "show_immediately": True, "show_reference": False, "raw_axis": True}
+            stages.extend(({**sample_stage, "example_action": "draw"},
+                           {**sample_stage, "example_action": "calculate"}))
+            narration.extend((
+                "막대 자체를 평균 내는 대신, 이 분포에서 숫자를 뽑습니다. 아래 점이 하나 찍힐 때마다, 뽑은 숫자 하나가 위에 나타납니다. 이렇게 다섯 개를 뽑습니다.",
+                "이제 숫자 다섯 개를 더합니다. 그 합을 숫자의 개수인 5로 나누면, 평균 하나가 나옵니다. 화면의 숫자는 소수 둘째 자리까지 표시했습니다.",
+            ))
         stages.append({"points": graphs[-1], "series_counts": counts, "series_histograms": graphs,
                        "sample_label": f"표본 크기 {n}", "initial_observations": standardized[:12],
                        "caption": f"표본 크기 {n} · 표본평균 2,000개"})
@@ -225,10 +237,15 @@ def clt_experiment():
     peak = max(y for stage in stages if "series_counts" in stage
                for count, graph in zip(stage["series_counts"], stage["series_histograms"])
                if count >= 12 for _, y in graph)
-    stages[0]["show_reference"] = False
-    stages.insert(0, {"points": stages[0]["points"], "caption": "오른쪽 꼬리가 긴 지수분포",
-                      "show_immediately": True, "show_reference": False})
-    narration.insert(0, "작은 값이 자주 나오고 큰 값은 드뭅니다. 오른쪽 꼬리가 긴 이 분포에서 평균을 반복해서 구하면 어떻게 될까요?")
+    original_points = stages[0]["points"]
+    stages[0] = {"points": original_points, "caption": "오른쪽 꼬리가 긴 분포",
+                 "show_immediately": True, "show_reference": False, "raw_axis": True, "explain_shape": True}
+    narration[0] = ("가로축은 뽑힌 숫자입니다. 왼쪽 막대가 높은 건 작은 숫자가 자주 나온다는 뜻입니다. "
+                    "오른쪽으로 낮은 막대가 길게 이어지는 건 큰 숫자가 드물게 나오기 때문입니다.")
+    narration[-2] = ("이 과정을 반복합니다. 다섯 개를 뽑을 때마다 평균 하나씩 기록하면 새로운 그래프가 생깁니다. "
+                     "이제 그래프의 중심과 퍼짐을 맞춰 모양을 비교합니다.")
+    narration[-1] = ("이번에는 한 번에 서른 개를 뽑습니다. 반복해서 구한 평균들의 그래프가 종 모양에 더 가까워집니다. "
+                     "처음 뽑은 숫자의 분포는 그대로입니다.")
     return {"view": "bars", "x": [-4, 4], "y": [0, max(1.2, peak*1.07)], "curve": curve,
             "axis_label": "표준화한 표본평균", "stages": stages, "engine": engine}, narration
 
