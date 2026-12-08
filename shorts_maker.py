@@ -23,7 +23,7 @@ from urllib.parse import urlencode, urlsplit, urlunsplit
 from urllib.request import Request, urlopen
 import uuid
 
-from shorts_timing import align_script, focus_frame, spoken_characters, transcribe_narration
+from shorts_timing import align_script, focus_frame, narrated_stage_passages, speech_markers, speech_phase, spoken_characters, transcribe_narration
 from shorts_math import LATEX_BLOCK, VISUAL_NAMES, geometry_mark_paths, geometry_marks, geometry_points_for, group_beats, join_proof_lines, latex_caption, latex_plain, math_visual, parallelogram_marks, parallelogram_points, step_frames
 from shorts_fonts import FAMILY as TEXT_FAMILY, FONT_NAMES, find_font_directory
 from shorts_verify import MathVerificationError, math_sensitive, validate_text, validate_visual, verify_same_geometry, verify_same_graph
@@ -622,7 +622,7 @@ def pencil_outline(points, width, offset=0):
 
 
 def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_positions=None, step_headings=(),
-               step_accents=()):
+               step_accents=(), speech=()):
     title, lines = card[:2]
     variant = card[2] if len(card) == 3 else None
     # Keep the reveal short so the completed card remains readable for most of the scene.
@@ -794,7 +794,8 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
             ticks = min(52, frames) if motion else 1
             for tick in range(ticks):
                 start, end = tick * frames // ticks, (tick + 1) * frames // ticks
-                _, visible, label, result = running_frame(lines, lines["stage"], tick/max(1, ticks-1), motion)
+                phase = speech_phase(speech, start/FPS, max(1, frames-1)/FPS)
+                _, visible, label, result = running_frame(lines, lines["stage"], phase, motion)
                 paths = [pencil_outline([point(*a), point(*b)], 6) for a, b in zip(visible, visible[1:]) if a != b]
                 if paths:
                     draw(" ".join(paths), WARM_ORANGE, start=start, end=end)
@@ -808,7 +809,7 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
             half = (right-left) / len(points) * 0.38
             for i in range(steps):
                 start, end = i*frames//steps, (i+1)*frames//steps
-                phase = i/max(1, steps-1)
+                phase = speech_phase(speech, start/FPS, max(1, frames-1)/FPS)
                 values, label = chart_frame(lines, lines["stage"], phase, motion)
                 if lines["view"] == "bars":
                     shapes = []
@@ -865,7 +866,10 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
             steps = min(120, frames) if motion else 1
             bursts = []
             for i in range(steps):
-                count = progressive_count(previous, total, paced_phase(lines, 0, i/max(1, steps-1)), motion)
+                phase = speech_phase(speech, i*frames/steps/FPS, max(1, frames-1)/FPS) if speech else i/max(1, steps-1)
+                if i == steps-1:
+                    phase = 1
+                count = progressive_count(previous, total, paced_phase(lines, 0, phase), motion)
                 if not bursts or bursts[-1][0] != count:
                     bursts.append((count, i * frames // steps))
             inside = 0
@@ -1592,7 +1596,7 @@ def render_math_clip(spec, folder, video_format, frames, motion, preference, rep
     if not engines:
         return None
     worker = Path(__file__).with_name("shorts_math_render.py")
-    sequential = bool(spec.get("step_times") or spec.get("continuous"))
+    sequential = bool(spec.get("step_times") or spec.get("continuous") or spec.get("speech_windows"))
     if sequential and not spec.get("continuous") and frames > 75 * FPS:
         return None
     for engine in engines:
@@ -1852,9 +1856,8 @@ def render_attempt(output, scenes, media, seconds, report, *,
         if not proof:
             edits = {}
             scenes = [("", frames) for _, frames in scenes]
-        if narration:
-            repair_notes.append("수정 전 녹음은 영상에서 제외했습니다.")
-            narration = None
+        if narration and not proof and spoken_characters(original_script) != spoken_characters(script):
+            raise MathVerificationError("검증 과정에서 대본의 수학 내용이 수정됐습니다. 보정한 내용과 같은 녹음을 사용해 주세요.")
     if proof:
         passages, specs = proof
         count = len(passages)
@@ -1916,7 +1919,17 @@ def render_attempt(output, scenes, media, seconds, report, *,
             text_only_indices.add(i)
     if repair_notes:
         report("검증된 내용으로 자동 보정해 제작 중")
-    timeline = scene_timeline(scenes, passages, edits, narration, video_format)
+    if narration and proof:
+        try:
+            validate_text(original_script)
+        except MathVerificationError as error:
+            if re.search(r"일치하지|성립하지|증명된 정리|틀렸|달라졌|양수여야", str(error)):
+                raise MathVerificationError(f"녹음 대본의 수학 내용을 확인해 주세요.\n{error}") from None
+        display_passages = narrated_stage_passages(original_script, passages)
+        report("원래 녹음의 발화에 검증된 시각화 장면을 정렬합니다.")
+    else:
+        display_passages = passages
+    timeline = scene_timeline(scenes, display_passages, edits, narration, video_format)
     if preview_index is not None and not 0 <= preview_index < len(scenes):
         raise ValueError("미리 볼 장면을 선택해 주세요.")
     executable = find_ffmpeg()
@@ -1984,6 +1997,7 @@ def render_attempt(output, scenes, media, seconds, report, *,
                     continuous_spec = {**spec, "continuous": True,
                                        "title": "" if duplicate_heading(spec["title"]) else spec["title"],
                                        "stage_paces": {str(j): item["pace"] for j, item in enumerate(preferences) if item["pace"]},
+                                       "speech_windows": [timeline[i].get("speech", []) for i in indices],
                                        "step_times": [(timeline[i]["offset"] - origin) / FPS for i in indices]}
                     clip = render_math_clip(continuous_spec, cache_dir or work, video_format,
                                             sum(timeline[i]["frames"] for i in indices), motion, engine or math_engine, report)
@@ -2012,12 +2026,13 @@ def render_attempt(output, scenes, media, seconds, report, *,
                 if preview_index is not None and index != preview_index:
                     continue
                 timing = timeline[index]
+                caption_passage = display_passages[index]
                 presentation = direction.get(index, {})
                 scene_motion = motion and presentation.get("motion", True)
                 frames = timing["frames"]
                 scene_key = (index, query, passage)
                 edit = edits.get(scene_key, {})
-                spoken_passage = latex_caption(passage)
+                spoken_passage = latex_caption(caption_passage)
                 keyword = edit.get("keyword") or presentation.get("focus", "")
                 focus_at = focus_frame(spoken_passage, keyword, timing.get("character_frames", []))
                 if focus_at is None and keyword:
@@ -2062,6 +2077,7 @@ def render_attempt(output, scenes, media, seconds, report, *,
                 step_headings = ()
                 step_accents = ()
                 displayed_equation = ""
+                voiced_curve = False
                 if card and not (index in text_only_indices or structured or continuous_clip):
                     spec = scene_math(passage, edit)
                     if spec is None and not (media or fixed_source or edit.get("concept") or edit.get("heading")):
@@ -2083,6 +2099,9 @@ def render_attempt(output, scenes, media, seconds, report, *,
                                 characters = silent_step_positions(passage, frames)
                             anchors = [focus_frame(spoken_passage, step, characters)
                                        for step in spec["lines"]]
+                            if timing.get("speech"):
+                                anchors = [anchor if anchor is not None else marker for anchor, marker in
+                                           zip(anchors, speech_markers(timing["speech"], len(anchors), FPS))]
                             positions = step_frames(frames, len(spec["lines"]), anchors)
                             spec = {**spec, "step_times": [frame / FPS for frame in positions]}
                             card = native_math_card(spec)
@@ -2093,6 +2112,9 @@ def render_attempt(output, scenes, media, seconds, report, *,
                                 displayed_equation = spec["lines"][0]
                         if spec["kind"] in {"curve", "geometry"}:
                             constructions.append((index + 1, geogebra_commands(spec)))
+                        if spec["kind"] == "curve" and timing.get("speech"):
+                            spec = {**spec, "speech_windows": [timing["speech"]]}
+                            voiced_curve = True
                         if edit.get("heading"):
                             spec = {**spec, "title": edit["heading"]}
                         if duplicate_heading(spec["title"]):
@@ -2155,15 +2177,15 @@ def render_attempt(output, scenes, media, seconds, report, *,
                         card_heading = ""
                     write_card(work / f"card-{index:02d}.ass", card, frames, scene_motion,
                                heading=card_heading, focus_at=focus_at, step_positions=positions,
-                               step_headings=step_headings, step_accents=step_accents)
+                               step_headings=step_headings, step_accents=step_accents, speech=timing.get("speech", ()))
                 elif structured and edit.get("heading") and not duplicate_heading(edit["heading"]):
                     scene_title = ass_text(edit["heading"])
                     line = (f"Dialogue: 2,{subtitle_time(0)},{subtitle_time(frames)},Caption,,0,0,0,,"
                             + fr"{{\an5\pos(522,437)\fs52\c&H{PAPER_WHITE}&}}{scene_title}")
                     (work / f"card-{index:02d}.ass").write_text(SUBTITLE_STYLES + line + "\n", encoding="utf-8")
                 segment = f"scene-{index:02d}.mp4"
-                if captions and passage:
-                    write_subtitles(work / f"caption-{index:02d}.ass", passage, frames, timing.get("ranges"),
+                if captions and caption_passage:
+                    write_subtitles(work / f"caption-{index:02d}.ass", caption_passage, frames, timing.get("ranges"),
                                     displayed_equation=displayed_equation)
                 if headline:
                     write_headline(work / f"title-{index:02d}.ass", headline, frames, media=not bool(card))
@@ -2179,13 +2201,13 @@ def render_attempt(output, scenes, media, seconds, report, *,
                                                                       (card[2].startswith("geometry-") or proof)))
                 split = fixed_source and len(paths) > 1
                 still = not card and not split and source.suffix.lower() in STILL_SUFFIXES
-                video_filter = scene_filters(passage, frames, index, len(scenes),
+                video_filter = scene_filters(caption_passage, frames, index, len(scenes),
                                              motion and not split and not math_clip, captions, still,
                                              (work / f"card-{index:02d}.ass").is_file(), bool(headline), video_format,
                                              soft_transition=bool(math_clip and not continuous_clip and motion and frames >= 36),
                                              private_fonts=bool(font_source))
                 if math_clip and not continuous_clip:
-                    delay = 0 if positions or focus_at is None or not motion else max(0, (focus_at - 18) / FPS)
+                    delay = 0 if positions or voiced_curve or focus_at is None or not motion else max(0, (focus_at - 18) / FPS)
                     delay = min(delay, max(0, frames / FPS - 1.6))
                     video_filter = (f"tpad=start_mode=clone:start_duration={delay:.3f}:stop_mode=clone:"
                                     f"stop_duration={frames / FPS:.3f}," + video_filter)
@@ -2207,7 +2229,7 @@ def render_attempt(output, scenes, media, seconds, report, *,
                 ffmpeg(executable, [
                     *input_args, "-an",
                     "-frames:v", str(frames), "-c:v", "libx264", "-preset", "veryfast",
-                    "-crf", "22",
+                    "-crf", "22", *(["-bf", "0"] if narration and include_voice else []),
                 ], work, output=work / segment)
                 concat.append(f"file '{segment}'")
             (work / "join.txt").write_text("\n".join(concat) + "\n", encoding="utf-8")
@@ -2220,7 +2242,7 @@ def render_attempt(output, scenes, media, seconds, report, *,
                             else timeline[preview_index]["frames"])
                 join_args.extend(["-ss", f"{start / FPS:.6f}", "-i", str(voice_path),
                                   "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy",
-                                  "-c:a", "aac", "-b:a", "128k", "-af", "apad",
+                                  "-c:a", "aac", "-ar", "48000", "-b:a", "128k", "-af", "apad",
                                   "-t", f"{duration / FPS:.6f}"])
             else:
                 join_args.extend(["-c", "copy"])
@@ -2342,7 +2364,7 @@ class App:
         self.pixabay_key.pack(side="left", fill="x", expand=True)
         voice = ttk.Frame(form)
         voice.pack(fill="x", pady=(8, 0))
-        self.voice_button = ttk.Button(voice, text="내레이션 불러오기", command=self.choose_narration)
+        self.voice_button = ttk.Button(voice, text="내 목소리 파일 불러오기", command=self.choose_narration)
         self.voice_button.pack(side="left")
         ttk.Button(voice, text="연결 해제", command=self.clear_narration).pack(side="left", padx=5)
         self.include_voice = tk.BooleanVar(value=True)
@@ -2639,7 +2661,8 @@ class App:
             else:
                 scenes = read_plan(raw or automatic_plan(script, seconds, mode), seconds)
                 passages, specs = scene_texts(script, len(scenes), mode), []
-            aligned_voice = None if notes else self.narration
+            aligned_voice = self.narration
+            spoken_passages = narrated_stage_passages(script, passages) if proof and aligned_voice else passages
         except ValueError as error:
             messagebox.showerror("장면별 자료", str(error), parent=self.root)
             return
@@ -2689,7 +2712,7 @@ class App:
                 entry.config(state="readonly")
 
         def timing_rows():
-            return scene_timeline(scenes, passages, self.edits, aligned_voice, mode)
+            return scene_timeline(scenes, spoken_passages, self.edits, aligned_voice, mode)
 
         def model_at(index):
             return specs[index] if specs else {"kind": "ordinary"}
