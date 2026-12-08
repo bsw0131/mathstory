@@ -147,7 +147,6 @@ def render_manim(spec, output, horizontal, duration, animate):
             if spec.get("curve"):
                 curve = VMobject(stroke_color=FOREGROUND, stroke_width=3)
                 curve.set_points_as_corners([axes.c2p(x, y) for x, y in spec["curve"]])
-                self.add(curve)
             times = spec["step_times"]
             label = VGroup()
             guide = VGroup()
@@ -158,6 +157,11 @@ def render_manim(spec, output, horizontal, duration, animate):
             last = None
             for index, (stage, start, end) in enumerate(zip(spec["stages"], times, [*times[1:], duration])):
                 self.hold_until(start)
+                if spec.get("curve"):
+                    if stage.get("show_reference", True):
+                        self.add(curve)
+                    else:
+                        self.remove(curve)
                 reference = stage.get("reference", spec.get("reference"))
                 guide.become(VGroup(DashedLine(axes.c2p(xmin, reference), axes.c2p(xmax, reference), color=GUIDE))
                              if reference is not None else VGroup())
@@ -690,9 +694,9 @@ def render_statistics_plot(spec, output, horizontal, duration, animate):
     if spec.get("x_ticks"):
         axes.set_xticks([x for x, _ in spec["x_ticks"]], [name for _, name in spec["x_ticks"]])
     if spec.get("curve"):
-        axes.plot(*zip(*spec["curve"]), color=FOREGROUND, linewidth=1.4, zorder=5, label="표준정규분포")
-        axes.legend(loc="upper right", prop=font, labelcolor=FOREGROUND, facecolor=BACKGROUND,
-                    edgecolor=GRID, fontsize=10)
+        reference_curve, = axes.plot(*zip(*spec["curve"]), color=FOREGROUND, linewidth=1.4, zorder=5, label="표준정규분포")
+        curve_legend = axes.legend(loc="upper right", prop=font, labelcolor=FOREGROUND, facecolor=BACKGROUND,
+                                   edgecolor=GRID, fontsize=10)
     if spec.get("title"):
         figure.text(0.5, 0.76, spec["title"], ha="center", color=FOREGROUND, fontsize=17, fontproperties=font)
     label = figure.text(0.16, 0.29, "", ha="left", color=ACCENT, fontsize=14, fontproperties=font)
@@ -724,6 +728,10 @@ def render_statistics_plot(spec, output, horizontal, duration, animate):
                 phase = stage_speech_phase(spec, i, now-starts[i], ends[i]-starts[i]) if animate else 1
                 if i != changed:
                     label.set_text(stage["caption"])
+                    if spec.get("curve"):
+                        visible = stage.get("show_reference", True)
+                        reference_curve.set_visible(visible)
+                        curve_legend.set_visible(visible)
                     guide = stage.get("reference", spec.get("reference"))
                     reference.set_visible(guide is not None)
                     if guide is not None:
