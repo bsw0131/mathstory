@@ -23,7 +23,7 @@ from urllib.parse import urlencode, urlsplit, urlunsplit
 from urllib.request import Request, urlopen
 import uuid
 
-from shorts_timing import align_script, focus_frame, narrated_stage_passages, speech_markers, speech_phase, spoken_characters, transcribe_narration
+from shorts_timing import align_script, clt_stage_passages, focus_frame, narrated_stage_passages, speech_markers, speech_phase, spoken_characters, transcribe_narration
 from shorts_math import LATEX_BLOCK, VISUAL_NAMES, geometry_mark_paths, geometry_marks, geometry_points_for, group_beats, join_proof_lines, latex_caption, latex_plain, math_visual, parallelogram_marks, parallelogram_points, step_frames
 from shorts_fonts import FAMILY as TEXT_FAMILY, FONT_NAMES, find_font_directory
 from shorts_verify import MathVerificationError, math_sensitive, validate_text, validate_visual, verify_same_geometry, verify_same_graph
@@ -935,8 +935,10 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
         if reference is not None:
             dashed(point(xmin, reference), point(xmax, reference), 0)
         curve = lines.get("curve", []) if stage.get("show_reference", True) else []
+        reference_color = lines.get("reference_color")
+        curve_color = PAPER_WHITE if reference_color == "#F5F6F8" else statistics_color("reference")
         for a, b in zip(curve, curve[1:]):
-            draw(pencil_outline([point(*a), point(*b)], 4), statistics_color("reference"))
+            draw(pencil_outline([point(*a), point(*b)], 4), curve_color)
         if stage.get("explain_shape"):
             text(top+105, 41, "작은 값 · 자주", x=475, color=WARM_ORANGE, fade_in=False)
             text(bottom-130, 41, "큰 값 · 드물게", x=725, color=MUTED_LABEL, fade_in=False)
@@ -1775,6 +1777,7 @@ def scene_timeline(scenes, passages, edits, narration, video_format=SHORTS):
 
 def structured_scene_layout(proof, seconds, source_script):
     passages, specs = proof
+    passages = planned_display_passages(source_script, proof)
     weighted = any(row["kind"] in {"monte-carlo-pi", "parallelogram", "statistics"} for row in specs)
     weights = [max(55, len(text)) if weighted else 1 for text in passages]
     total = sum(weights)
@@ -1787,6 +1790,21 @@ def structured_scene_layout(proof, seconds, source_script):
         end = seconds * FPS * elapsed // total
         scenes.append((draft_key if spec["kind"] != "ordinary" else "", end-start))
     return scenes
+
+
+def planned_display_passages(script, proof, *, with_voice=False):
+    passages, specs = proof
+    clt = all(spec.get("topic") == "clt" for spec in specs)
+    if clt:
+        try:
+            validate_text(script)
+        except MathVerificationError as error:
+            if re.search(r"일치하지|성립하지|증명된 정리|틀렸|달라졌|양수여야", str(error)):
+                if with_voice:
+                    raise
+                return passages
+        return clt_stage_passages(script, passages)
+    return narrated_stage_passages(script, passages) if with_voice else passages
 
 
 def statistics_topic(spec):
@@ -2049,10 +2067,10 @@ def render_attempt(output, scenes, media, seconds, report, *,
         except MathVerificationError as error:
             if re.search(r"일치하지|성립하지|증명된 정리|틀렸|달라졌|양수여야", str(error)):
                 raise MathVerificationError(f"녹음 대본의 수학 내용을 확인해 주세요.\n{error}") from None
-        display_passages = narrated_stage_passages(original_script, passages)
+        display_passages = planned_display_passages(original_script, proof, with_voice=True)
         report("원래 녹음의 발화에 검증된 시각화 장면을 정렬합니다.")
     else:
-        display_passages = passages
+        display_passages = planned_display_passages(original_script, proof) if proof else passages
     timeline = scene_timeline(scenes, display_passages, edits, narration, video_format)
     if preview_index is not None and not 0 <= preview_index < len(scenes):
         raise ValueError("미리 볼 장면을 선택해 주세요.")
@@ -2416,7 +2434,7 @@ def render_attempt(output, scenes, media, seconds, report, *,
             if repair_notes or quality_notes:
                 audit.write_text("\n\n".join(["자동 보정과 검증", *repair_notes, *quality_notes,
                                                "원본 대본\n" + original_script,
-                                               "제작 대본\n" + script]) + "\n", encoding="utf-8")
+                                               "제작 대본\n" + "\n".join(display_passages)]) + "\n", encoding="utf-8")
             else:
                 audit.unlink(missing_ok=True)
         except PermissionError:
@@ -2806,7 +2824,7 @@ class App:
                 scenes = read_plan(raw or automatic_plan(script, seconds, mode), seconds)
                 passages, specs = scene_texts(script, len(scenes), mode), []
             aligned_voice = self.narration
-            spoken_passages = narrated_stage_passages(script, passages) if proof and aligned_voice else passages
+            spoken_passages = planned_display_passages(script, proof, with_voice=bool(aligned_voice)) if proof else passages
         except ValueError as error:
             messagebox.showerror("장면별 자료", str(error), parent=self.root)
             return
@@ -2872,7 +2890,7 @@ class App:
                 topic = statistics_topic(model)
                 shared = self.statistics_presets.get(topic, {})
                 defaults = (" · 주제 기본값 " + " / ".join(shared.values())) if shared else ""
-                detail.config(text=f"{index + 1}. {passage or query}\n{names or '앱에서 자동 선택'}{defaults}")
+                detail.config(text=f"{index + 1}. {spoken_passages[index] or query}\n{names or '앱에서 자동 선택'}{defaults}")
                 for name in ("heading", "concept", "keyword"):
                     value(name, current.get(name, ""), locked=model["kind"] != "ordinary" and name != "heading")
                 pace.set(current.get("pace", ""))
