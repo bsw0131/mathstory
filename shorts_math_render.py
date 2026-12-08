@@ -14,7 +14,7 @@ from xml.etree import ElementTree
 
 from shorts_fonts import FAMILY, FONT_NAMES, find_font_directory
 from shorts_math import geometry_mark_paths, geometry_points_for, mathtext_formula, parallelogram_marks, parallelogram_points
-from shorts_statistics import chart_frame, progressive_count, running_frame
+from shorts_statistics import chart_frame, paced_phase, progressive_count, running_frame
 
 
 BACKGROUND = "#0C0E12"
@@ -160,7 +160,7 @@ def render_manim(spec, output, horizontal, duration, animate):
                         bars = [Line(axes.c2p(x, base), axes.c2p(x, y), stroke_width=12, color="#78B7F0")
                                 for x, y in points if y != base]
                         if not points and "initial_observations" in stage:
-                            count = progressive_count(0, stage["series_counts"][-1], phase, animate)
+                            count = progressive_count(0, stage["series_counts"][-1], paced_phase(spec, index, phase), animate)
                             bars = [Dot(axes.c2p(x, ymax*0.035), radius=0.035, color=ACCENT)
                                     for x in stage["initial_observations"][:count] if xmin <= x <= xmax]
                         graph.become(VGroup(*bars))
@@ -708,7 +708,7 @@ def render_statistics_plot(spec, output, horizontal, duration, animate):
                     for j, bar in enumerate(bars):
                         bar.set_height(points[j][1] if j < len(points) else 0)
                     if "initial_observations" in stage:
-                        count = progressive_count(0, stage["series_counts"][-1], phase, animate)
+                        count = progressive_count(0, stage["series_counts"][-1], paced_phase(spec, i, phase), animate)
                         seeds = stage["initial_observations"][:count] if not points else []
                         observations.set_data(seeds, [spec["y"][1]*0.035]*len(seeds))
                 if running:
