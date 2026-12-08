@@ -56,6 +56,31 @@ def smooth_progress(value):
     return amount*amount*(3-2*amount)
 
 
+def statistics_camera(spec, index, phase, animate):
+    """Ease into a larger viewport without changing the units or hiding data."""
+    if not animate or spec["stages"][index].get("sample_example"):
+        return 0
+    if index == len(spec["stages"])-1:
+        return smooth_progress((phase-.45)/.30)
+    if spec["stages"][index].get("explain_shape"):
+        return .48 * smooth_progress(phase/.34) * (1-smooth_progress((phase-.73)/.27))
+    return 0
+
+
+def statistics_conclusion(spec):
+    topic = spec["topic"]
+    if topic == "clt":
+        return "원래 분포는 그대로 · 평균의 분포가 달라집니다"
+    if topic == "descriptive":
+        return "같은 자료도 평균과 중앙값은 다를 수 있습니다"
+    if "running_totals" in spec:
+        _, points, _, _ = running_frame(spec, len(spec["stages"])-1, 1, False)
+        reference = spec["reference"]
+        return f"이론값 {reference:.3g}  ·  최종 오차 {abs(points[-1][1]-reference):.3f}"
+    x, _ = max(spec["stages"][-1]["points"], key=lambda point: point[1])
+    return f"그래프의 최고점  ·  x ≈ {x:g}"
+
+
 def statistics_motion(spec, index, phase, animate):
     """Choose motion from the verified relationships present in a chart stage."""
     stage = spec["stages"][index]
