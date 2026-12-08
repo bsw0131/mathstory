@@ -2537,15 +2537,10 @@ class App:
         self.length_box.bind("<Return>", self.manual_length_changed)
         self.format_note = ttk.Label(settings, text="초 · 9:16")
         self.format_note.pack(side="left")
-        ttk.Label(form, text="장면 계획 · 대본을 입력하면 자동 작성됩니다").pack(anchor="w", pady=(14, 0))
-        self.plan = tk.Text(form, height=7, wrap="word", undo=True)
-        self.plan.pack(fill="both", expand=True, pady=(4, 8))
+        self.plan = ""
         actions = ttk.Frame(form)
-        actions.pack(fill="x")
-        ttk.Button(actions, text="ChatGPT용 요청 복사", command=self.copy_prompt).pack(side="left")
-        ttk.Button(actions, text="Ollama로 구성", command=self.plan_with_ollama).pack(side="left", padx=(6, 0))
-        ttk.Button(actions, text="내 영상·사진 선택", command=self.choose_media).pack(side="left", padx=6)
-        ttk.Button(actions, text="선택 지우기", command=self.clear_media).pack(side="left")
+        actions.pack(fill="x", pady=(12, 0))
+        ttk.Button(actions, text="내 영상·사진 선택", command=self.choose_media).pack(side="left")
         self.go = ttk.Button(actions, text="MP4 만들기", command=self.start)
         self.go.pack(side="right")
         self.media_label = ttk.Label(form, text="CC0 · 퍼블릭 도메인 자료와 자체 설명 카드")
@@ -2564,7 +2559,6 @@ class App:
         ttk.Label(options, text="수학 렌더러").pack(side="right", padx=5)
         sources = ttk.Frame(form)
         sources.pack(fill="x", pady=(8, 0))
-        ttk.Button(sources, text="초안 장면 편집", command=self.edit_scene_media).pack(side="left")
         self.use_pixabay = tk.BooleanVar(value=False)
         ttk.Checkbutton(sources, text="Pixabay 무료 자료 포함", variable=self.use_pixabay,
                         command=self.change_pixabay).pack(side="left", padx=(12, 6))
@@ -2743,8 +2737,7 @@ class App:
         self.pending_plan = self.root.after(500, self.update_plan)
 
     def set_plan(self, text):
-        self.plan.delete("1.0", "end")
-        self.plan.insert("1.0", text)
+        self.plan = text
 
     def update_plan(self):
         if self.pending_plan is not None:
@@ -2860,7 +2853,7 @@ class App:
                 raise ValueError("장면별 선택을 사용하려면 ‘내 영상·사진 선택’의 파일을 먼저 지워 주세요.")
             if self.pending_plan is not None:
                 self.update_plan()
-            raw = self.plan.get("1.0", "end-1c").strip()
+            raw = self.plan.strip()
             mode = self.video_format.get()
             _, notes, proof = repair_script(script, title=self.top_title.get().strip())
             if proof:
@@ -3177,7 +3170,7 @@ class App:
             if self.pending_plan is not None:
                 self.update_plan()
             mode = self.video_format.get()
-            raw = self.plan.get("1.0", "end-1c").strip()
+            raw = self.plan.strip()
             media = tuple(self.media)
             scenes = [("", 1) for _ in media] if media else read_plan(raw or automatic_plan(script, seconds, mode), seconds)
             passages = scene_texts(script, len(scenes), mode)
@@ -3218,7 +3211,7 @@ class App:
             if self.pending_plan is not None:
                 self.update_plan()
             media = self.media
-            raw = self.plan.get("1.0", "end-1c").strip()
+            raw = self.plan.strip()
             if not media and not (script or raw):
                 raise ValueError("대본 또는 장면 계획을 입력해 주세요.")
             if len(media) > seconds * 2:
