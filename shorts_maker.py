@@ -28,7 +28,7 @@ from shorts_math import LATEX_BLOCK, VISUAL_NAMES, geometry_mark_paths, geometry
 from shorts_fonts import FAMILY as TEXT_FAMILY, FONT_NAMES, find_font_directory
 from shorts_verify import MathVerificationError, math_sensitive, validate_text, validate_visual, verify_same_geometry, verify_same_graph
 from shorts_repair import monte_carlo_points, repair_script
-from shorts_statistics import PACE_OPTIONS, STAT_COLORS, chart_frame, paced_phase, previous_histogram, progressive_count, running_frame, sample_example_frame, statistics_hook, statistics_motion, validate_statistics_scene
+from shorts_statistics import PACE_OPTIONS, STAT_COLORS, chart_frame, paced_phase, previous_histogram, progressive_count, running_frame, sample_example_frame, statistics_conclusion, statistics_hook, statistics_motion, validate_statistics_scene
 from shorts_engine_tools import geogebra_commands, render_engines, rsa_visual, solved_equation
 
 
@@ -441,6 +441,8 @@ def write_subtitles(path, passage, frames, spoken_ranges=None, *, displayed_equa
     ranges = caption_schedule(cues, frames) if spoken_ranges is None else spoken_ranges
     events = []
     displayed = re.sub(r"\s+", "", displayed_equation).replace("−", "-")
+    number = r"\d[\d,]*(?:\.\d+)?\s*(?:%|번|회|개|배|도)?"
+    term = r"표본평균|표본\s*크기|중앙값|표준편차|정규분포|중심극한정리|앞면\s*비율|원주율|평균|분산"
     for (cue, size), timing_range in zip(cues, ranges):
         if timing_range is None:
             continue
@@ -455,7 +457,13 @@ def write_subtitles(path, passage, frames, spoken_ranges=None, *, displayed_equa
                 if updated != " ".join(cue):
                     cue, size = caption_layout(caption_units(updated.split()))
             timing = f"{subtitle_time(start)},{subtitle_time(end)},Caption,,0,0,0,,"
+            emphasis = next(((row, match.start(), match.end())
+                             for pattern in (number, term) for row, line in enumerate(cue)
+                             if (match := re.search(pattern, line))), None)
+            emphasis_scale = 106 if emphasis and max(map(caption_width, cue))*size/CAPTION_FONT_SIZE < 775 else 100
             half_width = round(max(caption_width(line) for line in cue) * size / CAPTION_FONT_SIZE / 2) + 22
+            if emphasis_scale > 100:
+                half_width += 12
             line_height = round(CAPTION_LINE_HEIGHT * size / CAPTION_FONT_SIZE)
             half_height = round((len(cue) - 1) * line_height / 2 + size * 0.60) + 11
             left, right = 540 - half_width, 540 + half_width
@@ -466,7 +474,14 @@ def write_subtitles(path, passage, frames, spoken_ranges=None, *, displayed_equa
             for row, line in enumerate(cue):
                 y = CAPTION_CENTER + round((row - (len(cue) - 1) / 2) * line_height)
                 tags = fr"{{\an5\pos(540,{y})\fs{size}\bord0\shad0\c&HFFFFFF&}}"
-                events.append(f"Dialogue: 1,{timing}" + tags + ass_text(line))
+                if emphasis and row == emphasis[0]:
+                    _, left_mark, right_mark = emphasis
+                    line = (ass_text(line[:left_mark]) + fr"{{\c&H{WARM_ORANGE}&\fscx{emphasis_scale}\fscy{emphasis_scale}}}"
+                            + ass_text(line[left_mark:right_mark]) + r"{\c&HFFFFFF&\fscx100\fscy100}"
+                            + ass_text(line[right_mark:]))
+                else:
+                    line = ass_text(line)
+                events.append(f"Dialogue: 1,{timing}" + tags + line)
     path.write_text(SUBTITLE_STYLES + "\n".join(events) + "\n", encoding="utf-8")
 
 
@@ -825,7 +840,10 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
             if window else ""
         ))
 
-    if variant == "statistics-hook":
+    if variant == "statistics-conclusion":
+        begin = round(frames*0.62)
+        text(482, 54, lines["conclusion"], color=WARM_ORANGE, start=begin, fade_in=False)
+    elif variant == "statistics-hook":
         caption, series = lines["preview"]
         stop = frames if lines.get("persistent") else min(frames, round(1.75*FPS))
         peak = max((value for points in series for _, value in points), default=0)
@@ -2194,6 +2212,8 @@ def render_attempt(output, scenes, media, seconds, report, *,
                     spec = {**specs[index], "pace": scene_preferences(specs[index], edit, presets)["pace"]}
                     stage_title = (("정사각형과 원", "점이 원 안에 들어갈 확률", "무작위 표본으로 계산")[spec["stage"]]
                                    if spec["kind"] == "monte-carlo-pi" else spec["title"])
+                    if spec["kind"] == "statistics" and headline:
+                        stage_title = ""
                     card = (stage_title, spec, spec["kind"])
                     if spec["kind"] == "statistics":
                         report(f"장면 {index + 1} · {spec['title']} 계산: {spec['engine']}")
@@ -2348,6 +2368,26 @@ def render_attempt(output, scenes, media, seconds, report, *,
                                 output_events.write("\n".join(events) + "\n")
                         else:
                             hook.replace(overlay)
+                conclusion = ""
+                if structured and video_format == SHORTS and not edit.get("heading"):
+                    if spec["kind"] == "statistics" and spec["stage"] == len(spec["stages"])-1:
+                        conclusion = statistics_conclusion(spec)
+                    elif spec["kind"] == "monte-carlo-pi" and spec.get("count") and (
+                            index+1 == len(specs) or specs[index+1]["kind"] != "monte-carlo-pi"):
+                        count = spec["count"]
+                        inside = sum(hit for _, _, hit in monte_carlo_points(count, spec["seed"]))
+                        conclusion = f"원주율과의 차이  ·  {abs(4*inside/count-math.pi):.4f}"
+                if conclusion:
+                    ending = work / "statistics-conclusion.ass"
+                    write_card(ending, ("", {"conclusion": conclusion}, "statistics-conclusion"),
+                               frames, False)
+                    overlay = work / f"card-{index:02d}.ass"
+                    if overlay.is_file():
+                        with overlay.open("a", encoding="utf-8") as stream:
+                            stream.writelines(line for line in ending.read_text(encoding="utf-8").splitlines(keepends=True)
+                                              if line.startswith("Dialogue:"))
+                    else:
+                        ending.replace(overlay)
                 segment = f"scene-{index:02d}.mp4"
                 if captions and caption_passage:
                     write_subtitles(work / f"caption-{index:02d}.ass", caption_passage, frames, timing.get("ranges"),
