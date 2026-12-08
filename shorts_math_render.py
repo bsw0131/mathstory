@@ -14,7 +14,7 @@ from xml.etree import ElementTree
 
 from shorts_fonts import FAMILY, FONT_NAMES, find_font_directory
 from shorts_math import geometry_mark_paths, geometry_points_for, mathtext_formula, parallelogram_marks, parallelogram_points
-from shorts_statistics import running_frame
+from shorts_statistics import chart_frame, progressive_count, running_frame
 
 
 BACKGROUND = "#0C0E12"
@@ -135,36 +135,44 @@ def render_manim(spec, output, horizontal, duration, animate):
                 curve = VMobject(stroke_color=FOREGROUND, stroke_width=3)
                 curve.set_points_as_corners([axes.c2p(x, y) for x, y in spec["curve"]])
                 self.add(curve)
-            old = None
-            previous = 0
             times = spec["step_times"]
+            label = VGroup()
+            guide = VGroup()
+            chart = VGroup()
+            self.add(chart, label, guide)
+            last = None
             for index, (stage, start, end) in enumerate(zip(spec["stages"], times, [*times[1:], duration])):
                 self.hold_until(start)
-                if old is not None:
-                    self.remove(*old)
                 reference = stage.get("reference", spec.get("reference"))
-                guide = DashedLine(axes.c2p(xmin, reference), axes.c2p(xmax, reference), color=GUIDE) if reference is not None else VGroup()
-                label = self.label(stage["caption"], 27, canvas - 0.18, ACCENT).move_to(1.72 * DOWN)
-                self.add(guide, label)
-                if spec["view"] == "bars":
-                    base = max(ymin, min(0, ymax))
-                    bars = VGroup(*(Line(axes.c2p(x, base), axes.c2p(x, y), stroke_width=12,
-                                         color="#78B7F0") for x, y in stage["points"]))
-                    self.show(bars, min(0.35, (end-start)/4))
-                    old = (bars, guide, label)
-                else:
-                    points = stage["points"]
-                    prefix = VMobject(stroke_color=ACCENT, stroke_width=4)
-                    prefix.set_points_as_corners([axes.c2p(x, y) for x, y in points[:max(2, previous)]])
-                    suffix = VMobject(stroke_color=ACCENT, stroke_width=4)
-                    suffix.set_points_as_corners([axes.c2p(x, y) for x, y in points[max(1, previous)-1:]])
-                    self.add(prefix)
-                    if animate and end-start > 0.25:
-                        self.play(Create(suffix), run_time=(end-start)*0.50)
+                guide.become(VGroup(DashedLine(axes.c2p(xmin, reference), axes.c2p(xmax, reference), color=GUIDE))
+                             if reference is not None else VGroup())
+
+                def update(graph, phase):
+                    nonlocal last
+                    points, display = chart_frame(spec, index, phase, animate)
+                    key = (index, len(points), display)
+                    if key == last:
+                        return
+                    last = key
+                    label.become(VGroup(self.label(display, 27, canvas - 0.18, ACCENT).move_to(1.72 * DOWN)))
+                    if spec["view"] == "bars":
+                        base = max(ymin, min(0, ymax))
+                        bars = [Line(axes.c2p(x, base), axes.c2p(x, y), stroke_width=12, color="#78B7F0")
+                                for x, y in points if y != base]
+                        if not points and "initial_observations" in stage:
+                            count = progressive_count(0, stage["series_counts"][-1], phase, animate)
+                            bars = [Dot(axes.c2p(x, ymax*0.035), radius=0.035, color=ACCENT)
+                                    for x in stage["initial_observations"][:count] if xmin <= x <= xmax]
+                        graph.become(VGroup(*bars))
                     else:
-                        self.add(suffix)
-                    previous = len(points)
-                    old = (prefix, suffix, guide, label)
+                        coords = [axes.c2p(x, y) for x, y in points]
+                        line = VMobject(stroke_color=ACCENT, stroke_width=4)
+                        line.set_points_as_corners(coords if len(coords) > 1 else coords*2)
+                        graph.become(VGroup(line))
+                update(chart, 0)
+                remaining = end - self.renderer.time
+                if animate and remaining >= 1/30:
+                    self.play(UpdateFromAlphaFunc(chart, update), run_time=remaining, rate_func=lambda t: t)
 
         def show_running_statistics(self, spec, axes, canvas):
             xmin, xmax = spec["x"]
@@ -176,7 +184,9 @@ def render_manim(spec, output, horizontal, duration, animate):
             unit = self.label("회", 24, 0.6)
             metric = self.label(spec["stages"][0]["metric"], 22, canvas-0.2)
             row = VGroup(tally, unit, metric, number)
-            messages = [self.label(word, 25, 1).move_to(1.76 * UP) for word in ("앞면", "뒷면")]
+            initial = ("앞면", "뒷면") if spec["trial_kind"] == "coin" else (
+                tuple(f"{n}눈" for n in range(1, 7)) if spec["trial_kind"] == "dice" else ("곡선 아래", "곡선 위"))
+            messages = [self.label(word, 25, 1.6).move_to(1.76 * UP) for word in initial]
             self.add(DashedLine(axes.c2p(xmin, reference), axes.c2p(xmax, reference), color=GUIDE),
                      line, marker, row)
             times = spec["step_times"]
@@ -190,7 +200,7 @@ def render_manim(spec, output, horizontal, duration, animate):
                     tally.set_value(count)
                     number.set_value(points[-1][1])
                     row.arrange(RIGHT, buff=0.12).move_to(1.72 * DOWN)
-                    for word, item in zip(("앞면", "뒷면"), messages):
+                    for word, item in zip(initial, messages):
                         if result == word:
                             self.add(item)
                         elif item in self.mobjects:
@@ -669,8 +679,9 @@ def render_statistics_plot(spec, output, horizontal, duration, animate):
     ends = [*starts[1:], duration]
     bars = []
     changed = -1
-    last_snapshot = None
-    fps = 24 if running else 12
+    if any("initial_observations" in stage for stage in stages):
+        observations, = axes.plot([], [], "o", color=ACCENT, markersize=4, zorder=6)
+    fps = 24
     writer = FFMpegWriter(fps=fps, codec="libx264", extra_args=["-preset", "veryfast", "-pix_fmt", "yuv420p"])
     try:
         with rc_context({"animation.ffmpeg_path": ffmpeg}), writer.saving(figure, str(output), 100):
@@ -678,7 +689,7 @@ def render_statistics_plot(spec, output, horizontal, duration, animate):
                 now = frame/fps
                 i = max(0, bisect_right(starts, now)-1)
                 stage = stages[i]
-                phase = min(1, max(0, (now-starts[i]) / max(0.01, (ends[i]-starts[i])*0.55))) if animate else 1
+                phase = min(1, max(0, (now-starts[i]) / max(0.01, ends[i]-starts[i]))) if animate else 1
                 if i != changed:
                     label.set_text(stage["caption"])
                     guide = stage.get("reference", spec.get("reference"))
@@ -687,19 +698,19 @@ def render_statistics_plot(spec, output, horizontal, duration, animate):
                         reference.set_ydata([guide, guide])
                     changed = i
                 if spec["view"] == "bars":
-                    snapshots = [*stage.get("snapshots", []), stage]
-                    snapshot = snapshots[min(len(snapshots)-1, int(phase*len(snapshots)))]
-                    if snapshot is not last_snapshot:
-                        points = snapshot["points"]
-                        label.set_text(snapshot["caption"])
-                        if not bars:
-                            width = (spec["x"][1]-spec["x"][0]) / len(points) * 0.82
-                            bars = axes.bar([x for x, _ in points], [y for _, y in points],
-                                            width=width, color="#599ED7", alpha=0.88)
-                        else:
-                            for bar, (_, value) in zip(bars, points):
-                                bar.set_height(value)
-                        last_snapshot = snapshot
+                    points, display = chart_frame(spec, i, phase, animate)
+                    label.set_text(display)
+                    if not bars:
+                        model = stage["points"]
+                        width = (spec["x"][1]-spec["x"][0]) / len(model) * 0.82
+                        bars = axes.bar([x for x, _ in model], [0]*len(model),
+                                        width=width, color="#599ED7", alpha=0.88)
+                    for j, bar in enumerate(bars):
+                        bar.set_height(points[j][1] if j < len(points) else 0)
+                    if "initial_observations" in stage:
+                        count = progressive_count(0, stage["series_counts"][-1], phase, animate)
+                        seeds = stage["initial_observations"][:count] if not points else []
+                        observations.set_data(seeds, [spec["y"][1]*0.035]*len(seeds))
                 if running:
                     progress = min(1, max(0, (now-starts[i]) / max(0.001, ends[i]-starts[i])))
                     _, points, display, result = running_frame(spec, i, progress, animate)
@@ -711,12 +722,9 @@ def render_statistics_plot(spec, output, horizontal, duration, animate):
                         coin.set_text(result)
                         coin.get_bbox_patch().set_facecolor("#694C28" if result == "앞면" else "#294864")
                 elif spec["view"] == "line":
-                    points = stage["points"]
-                    previous = len(stages[i-1]["points"]) if i else 0
-                    count = max(2, previous+math.ceil((len(points)-previous)*phase))
-                    trace.set_data(*zip(*points[:count]))
-                    if stage.get("counts"):
-                        label.set_text(f'{stage["counts"][count-1]:,}회 · {stage["metric"]} {points[count-1][1]:.3f}')
+                    points, display = chart_frame(spec, i, phase, animate)
+                    trace.set_data(*zip(*points))
+                    label.set_text(display)
                 writer.grab_frame()
     finally:
         plt.close(figure)
