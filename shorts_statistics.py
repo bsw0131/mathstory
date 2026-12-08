@@ -10,9 +10,11 @@ from statistics import median
 
 
 def topic_for(text):
-    if (re.search(r"평균", text)
-            and re.search(r"한쪽|쏠리|쏠린|치우|꼬리|지수\s*분포", text)
-            and re.search(r"종\s*모양|정규\s*분포", text)):
+    skewed = re.search(r"한쪽|쏠리|쏠린|치우|꼬리|지수\s*분포", text)
+    bell = re.search(r"종\s*모양|정규\s*분포", text)
+    standalone_hook = (re.search(r"바뀔|바뀌|될\s*수", text)
+                       and not re.search(r"로그|제곱근|박스\s*콕스|정규화\s*변환", text))
+    if skewed and bell and (re.search(r"평균", text) or standalone_hook):
         return "clt"
     rules = (
         ("clt", r"중심\s*극한\s*정리|표본\s*평균의\s*분포"),
@@ -330,8 +332,10 @@ def descriptives(text):
             "axis_label": "작은 값부터 정렬한 자료", "stages": stages, "engine": "유리수 정확 계산"}, narration
 
 
-def statistics_plan(text):
+def statistics_plan(text, *, title=""):
     topic = topic_for(text)
+    if title and topic in (None, "distribution") and topic_for(title + "\n" + text) == "clt":
+        topic = "clt"
     builders = {"clt": lambda: clt_experiment(), "lln": lambda: running_experiment(text),
                 "monte": lambda: running_experiment(text, monte=True),
                 "distribution": lambda: distribution_experiment(text), "descriptive": lambda: descriptives(text)}
