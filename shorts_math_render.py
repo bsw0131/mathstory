@@ -14,6 +14,7 @@ from xml.etree import ElementTree
 
 from shorts_fonts import FAMILY, FONT_NAMES, find_font_directory
 from shorts_math import geometry_mark_paths, geometry_points_for, mathtext_formula, parallelogram_marks, parallelogram_points
+from shorts_statistics import running_frame
 
 
 BACKGROUND = "#0C0E12"
@@ -26,7 +27,7 @@ GRID = "#302F3B"
 def render_manim(spec, output, horizontal, duration, animate):
     import numpy as np
     from manim import (
-        Axes, Circle, Create, DashedLine, Dot, DOWN, FadeIn, Line, LaggedStart, MathTex,
+        Axes, Circle, Create, DashedLine, DecimalNumber, Dot, DOWN, FadeIn, Integer, Line, LaggedStart, MathTex,
         LEFT, MovingCameraScene, Polygon, RIGHT, Rotate, SVGMobject, Text, Transform, UP, VGroup, VMobject,
         FadeOut, TransformMatchingTex, UpdateFromAlphaFunc, register_font, smooth, tempconfig,
     )
@@ -127,6 +128,9 @@ def render_manim(spec, output, horizontal, duration, animate):
             for i in range(5):
                 value = ymin + i*(ymax-ymin)/4
                 self.add(self.label(f"{value:.2g}", 15, 0.48, GUIDE).next_to(axes.c2p(xmin, value), LEFT, buff=0.06))
+            if "running_totals" in spec:
+                self.show_running_statistics(spec, axes, canvas)
+                return
             if spec.get("curve"):
                 curve = VMobject(stroke_color=FOREGROUND, stroke_width=3)
                 curve.set_points_as_corners([axes.c2p(x, y) for x, y in spec["curve"]])
@@ -161,6 +165,40 @@ def render_manim(spec, output, horizontal, duration, animate):
                         self.add(suffix)
                     previous = len(points)
                     old = (prefix, suffix, guide, label)
+
+        def show_running_statistics(self, spec, axes, canvas):
+            xmin, xmax = spec["x"]
+            reference = spec["reference"]
+            line = VMobject(stroke_color=ACCENT, stroke_width=4)
+            marker = Dot(radius=0.045, color=ACCENT)
+            tally = Integer(0, mob_class=Text, font_size=31, color=FOREGROUND)
+            number = DecimalNumber(0, mob_class=Text, num_decimal_places=3, font_size=31, color=ACCENT)
+            unit = self.label("회", 24, 0.6)
+            metric = self.label(spec["stages"][0]["metric"], 22, canvas-0.2)
+            row = VGroup(tally, unit, metric, number)
+            messages = [self.label(word, 25, 1).move_to(1.76 * UP) for word in ("앞면", "뒷면")]
+            self.add(DashedLine(axes.c2p(xmin, reference), axes.c2p(xmax, reference), color=GUIDE),
+                     line, marker, row)
+            times = spec["step_times"]
+            for i, (start, end) in enumerate(zip(times, [*times[1:], duration])):
+                self.hold_until(start)
+                def update(_, phase):
+                    count, points, _, result = running_frame(spec, i, phase, animate)
+                    coords = [axes.c2p(x, y) for x, y in points]
+                    line.set_points_as_corners(coords if len(coords) > 1 else coords * 2)
+                    marker.move_to(coords[-1])
+                    tally.set_value(count)
+                    number.set_value(points[-1][1])
+                    row.arrange(RIGHT, buff=0.12).move_to(1.72 * DOWN)
+                    for word, item in zip(("앞면", "뒷면"), messages):
+                        if result == word:
+                            self.add(item)
+                        elif item in self.mobjects:
+                            self.remove(item)
+                update(line, 0)
+                remaining = end - self.renderer.time
+                if animate and remaining >= 1/30:
+                    self.play(UpdateFromAlphaFunc(line, update), run_time=remaining, rate_func=lambda t: t)
 
         def dimension(self, a, b, offset, value, width=1):
             """Draw a parallel length guide with ends aligned to the exact vertices."""
@@ -619,6 +657,12 @@ def render_statistics_plot(spec, output, horizontal, duration, animate):
         figure.text(0.5, 0.76, spec["title"], ha="center", color=FOREGROUND, fontsize=17, fontproperties=font)
     label = figure.text(0.5, 0.29, "", ha="center", color=ACCENT, fontsize=15, fontproperties=font)
     trace, = axes.plot([], [], color=ACCENT, linewidth=2.6)
+    running = "running_totals" in spec
+    if running:
+        marker, = axes.plot([], [], "o", color=ACCENT, markersize=4)
+        coin = figure.text(0.5, 0.775, "", ha="center", color=FOREGROUND, fontsize=12, fontproperties=font,
+                           bbox={"boxstyle": "circle,pad=0.45", "facecolor": "#694C28", "edgecolor": ACCENT})
+        coin.set_visible(False)
     reference = axes.axhline(0, color=GUIDE, linestyle="--", linewidth=1)
     stages = spec["stages"]
     starts = spec["step_times"]
@@ -626,7 +670,7 @@ def render_statistics_plot(spec, output, horizontal, duration, animate):
     bars = []
     changed = -1
     last_snapshot = None
-    fps = 12
+    fps = 24 if running else 12
     writer = FFMpegWriter(fps=fps, codec="libx264", extra_args=["-preset", "veryfast", "-pix_fmt", "yuv420p"])
     try:
         with rc_context({"animation.ffmpeg_path": ffmpeg}), writer.saving(figure, str(output), 100):
@@ -656,7 +700,17 @@ def render_statistics_plot(spec, output, horizontal, duration, animate):
                             for bar, (_, value) in zip(bars, points):
                                 bar.set_height(value)
                         last_snapshot = snapshot
-                if spec["view"] == "line":
+                if running:
+                    progress = min(1, max(0, (now-starts[i]) / max(0.001, ends[i]-starts[i])))
+                    _, points, display, result = running_frame(spec, i, progress, animate)
+                    trace.set_data(*zip(*points))
+                    marker.set_data([points[-1][0]], [points[-1][1]])
+                    label.set_text(display)
+                    coin.set_visible(bool(result))
+                    if result:
+                        coin.set_text(result)
+                        coin.get_bbox_patch().set_facecolor("#694C28" if result == "앞면" else "#294864")
+                elif spec["view"] == "line":
                     points = stage["points"]
                     previous = len(stages[i-1]["points"]) if i else 0
                     count = max(2, previous+math.ceil((len(points)-previous)*phase))
