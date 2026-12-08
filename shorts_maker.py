@@ -28,6 +28,7 @@ from shorts_math import LATEX_BLOCK, VISUAL_NAMES, geometry_mark_paths, geometry
 from shorts_fonts import FAMILY as TEXT_FAMILY, FONT_NAMES, find_font_directory
 from shorts_verify import MathVerificationError, math_sensitive, validate_text, validate_visual, verify_same_geometry, verify_same_graph
 from shorts_repair import monte_carlo_points, repair_script
+from shorts_statistics import running_frame
 from shorts_engine_tools import geogebra_commands, render_engines, rsa_visual, solved_equation
 
 
@@ -789,7 +790,20 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
         draw(rectangle(left, top, left+2, bottom), MUTED_LABEL)
         base = max(ymin, min(ymax, 0))
         points = stage["points"]
-        if lines["view"] == "bars":
+        if "running_totals" in lines:
+            ticks = min(52, frames) if motion else 1
+            for tick in range(ticks):
+                start, end = tick * frames // ticks, (tick + 1) * frames // ticks
+                _, visible, label, result = running_frame(lines, lines["stage"], tick/max(1, ticks-1), motion)
+                paths = [pencil_outline([point(*a), point(*b)], 6) for a, b in zip(visible, visible[1:]) if a != b]
+                if paths:
+                    draw(" ".join(paths), WARM_ORANGE, start=start, end=end)
+                x, y = point(*visible[-1])
+                draw(rectangle(x-4, y-4, x+4, y+4), WARM_ORANGE, start=start, end=end)
+                text(bottom+193, 56, label, color=WARM_ORANGE, start=start, end=end)
+                if result:
+                    text(top-54, 43, result, color=PAPER_WHITE, start=start, end=end)
+        elif lines["view"] == "bars":
             half = (right-left) / len(points) * 0.38
             for i, (x, value) in enumerate(points):
                 px, py = point(x, value)
@@ -812,7 +826,8 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
             x, _ = point(value, ymin)
             text(bottom+44, 32, label, x=round(x), color=MUTED_LABEL)
         text(bottom+107, 42, lines["axis_label"], color=MUTED_LABEL)
-        text(bottom+193, 56, stage["caption"], color=WARM_ORANGE)
+        if "running_totals" not in lines:
+            text(bottom+193, 56, stage["caption"], color=WARM_ORANGE)
     elif variant == "monte-carlo-pi":
         stage = lines["stage"]
         left, top, side = 252, 585, 540
