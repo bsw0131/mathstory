@@ -886,7 +886,8 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
                     text(463, 45, number, x=x, start=start, end=end, fade_in=False)
                 for value in stage.get("sample_x", [])[:len(example)]:
                     if xmin <= value <= xmax:
-                        px, py = point(value, ymax*0.035)
+                        px, py = point(value, ymin)
+                        py += 80
                         draw(rectangle(px-8, py-8, px+8, py+8), WARM_ORANGE, start=start, end=end)
                 if average:
                     text(552, 47, average, color=WARM_ORANGE, start=start, end=end, fade_in=False)
@@ -932,7 +933,8 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
         for value, label in ticks:
             x, _ = point(value, ymin)
             text(bottom+44, 32, label, x=round(x), color=MUTED_LABEL)
-        text(bottom+107, 46, "뽑힌 숫자" if stage.get("raw_axis") else lines["axis_label"], color=MUTED_LABEL)
+        text(bottom+(143 if sample_card else 107), 46,
+             "뽑힌 숫자" if stage.get("raw_axis") else lines["axis_label"], color=MUTED_LABEL)
     elif variant == "monte-carlo-pi":
         stage = lines["stage"]
         left, top, side = 252, 585, 540
