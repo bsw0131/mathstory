@@ -863,6 +863,8 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
         stage = lines["stages"][lines["stage"]]
         xmin, xmax = lines["x"]
         ymin, ymax = lines["y"]
+        if stage.get("spread_axis"):
+            (xmin, xmax), (ymin, ymax) = stage["spread_range"]
         left, right, top, bottom = 126, 950, 570, 1065
 
         def point(x, y):
@@ -921,7 +923,7 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
                         draw(rectangle(x-7, y-7, x+7, y+7), WARM_ORANGE, start=start, end=end)
                 if average:
                     text(552, 47, average, color=WARM_ORANGE, start=start, end=end, fade_in=False)
-                if lines["view"] == "bars":
+                if lines["view"] == "bars" and not stage.get("spread_axis"):
                     shapes = []
                     history, opacity = previous_histogram(lines, lines["stage"], phase, motion)
                     if history:
@@ -952,7 +954,7 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
         reference = stage.get("reference", lines.get("reference"))
         if reference is not None:
             dashed(point(xmin, reference), point(xmax, reference), 0)
-        curve = lines.get("curve", []) if stage.get("show_reference", True) else []
+        curve = stage.get("reference_curve", lines.get("curve", [])) if stage.get("show_reference", True) else []
         reference_color = lines.get("reference_color")
         curve_color = PAPER_WHITE if reference_color == "#F5F6F8" else statistics_color("reference")
         for a, b in zip(curve, curve[1:]):
@@ -960,12 +962,14 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
         if stage.get("explain_shape"):
             text(top+105, 41, "작은 값 · 자주", x=475, color=WARM_ORANGE, fade_in=False)
             text(bottom-130, 41, "큰 값 · 드물게", x=725, color=MUTED_LABEL, fade_in=False)
-        ticks = ([[n-1, str(n)] for n in range(6)] if stage.get("raw_axis") else
+        ticks = ([[i*.6, f"{i*.6:g}"] for i in range(5)] if stage.get("spread_axis") else
+                 [[n-1, str(n)] for n in range(6)] if stage.get("raw_axis") else
                  lines.get("x_ticks", [[xmin, f"{xmin:g}"], [xmax, f"{xmax:g}"]]))
         for value, label in ticks:
             x, _ = point(value, ymin)
             text(bottom+44, 32, label, x=round(x), color=MUTED_LABEL)
         text(bottom+(143 if sample_card else 107), 46,
+             "표본평균 (표준화 전)" if stage.get("spread_axis") else
              "뽑힌 숫자" if stage.get("raw_axis") else lines["axis_label"], color=MUTED_LABEL)
     elif variant == "monte-carlo-pi":
         stage = lines["stage"]
