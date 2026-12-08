@@ -10,6 +10,10 @@ from statistics import median
 
 
 def topic_for(text):
+    if (re.search(r"평균", text)
+            and re.search(r"한쪽|쏠리|쏠린|치우|꼬리|지수\s*분포", text)
+            and re.search(r"종\s*모양|정규\s*분포", text)):
+        return "clt"
     rules = (
         ("clt", r"중심\s*극한\s*정리|표본\s*평균의\s*분포"),
         ("lln", r"큰\s*수의\s*법칙|대수의\s*법칙|시행.*상대\s*도수"),
@@ -159,6 +163,8 @@ def chart_frame(spec, index, phase, animate=True):
     """Use observed histogram checkpoints or reveal verified values without interpolation."""
     stage = spec["stages"][index]
     phase = paced_phase(spec, index, phase)
+    if stage.get("show_immediately"):
+        return stage["points"], stage["caption"]
     if "series_counts" in stage:
         sizes = stage["series_counts"]
         desired = progressive_count(0, sizes[-1], phase, animate)
@@ -199,6 +205,10 @@ def clt_experiment():
     curve = [(i / 20, normal_density(i / 20)) for i in range(-80, 81)]
     peak = max(y for stage in stages for count, graph in zip(stage["series_counts"], stage["series_histograms"])
                if count >= 12 for _, y in graph)
+    stages[0]["show_reference"] = False
+    stages.insert(0, {"points": stages[0]["points"], "caption": "오른쪽 꼬리가 긴 지수분포",
+                      "show_immediately": True, "show_reference": False})
+    narration.insert(0, "작은 값이 자주 나오고 큰 값은 드뭅니다. 오른쪽 꼬리가 긴 이 분포에서 평균을 반복해서 구하면 어떻게 될까요?")
     return {"view": "bars", "x": [-4, 4], "y": [0, max(1.2, peak*1.07)], "curve": curve,
             "axis_label": "표준화한 표본평균", "stages": stages, "engine": engine}, narration
 
