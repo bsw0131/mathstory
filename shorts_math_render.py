@@ -14,7 +14,7 @@ from xml.etree import ElementTree
 
 from shorts_fonts import FAMILY, FONT_NAMES, find_font_directory
 from shorts_math import geometry_mark_paths, geometry_points_for, mathtext_formula, parallelogram_marks, parallelogram_points
-from shorts_statistics import STAT_COLORS, chart_frame, paced_phase, previous_histogram, progressive_count, running_frame, sample_example_frame, statistics_motion
+from shorts_statistics import STAT_COLORS, chart_frame, paced_phase, previous_histogram, progressive_count, running_frame, sample_example_frame, statistics_camera, statistics_motion
 from shorts_timing import stage_speech_phase
 
 
@@ -721,7 +721,7 @@ def render_statistics_plot(spec, output, horizontal, duration, animate):
         import imageio_ffmpeg
         ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
     figure = plt.figure(figsize=(9.6, 5.4) if horizontal else (5.4, 9.6), dpi=100, facecolor=BACKGROUND)
-    axes = figure.add_axes([0.12, 0.405, 0.81, 0.313], facecolor=BACKGROUND)
+    axes = figure.add_axes([0.105, 0.402, 0.84, 0.316], facecolor=BACKGROUND)
     axes.set(xlim=spec["x"], ylim=spec["y"])
     axes.grid(color=GRID, alpha=0.7)
     axes.tick_params(colors=GUIDE, labelsize=11)
@@ -782,6 +782,9 @@ def render_statistics_plot(spec, output, horizontal, duration, animate):
                 i = max(0, bisect_right(starts, now)-1)
                 stage = stages[i]
                 phase = stage_speech_phase(spec, i, now-starts[i], ends[i]-starts[i]) if animate else 1
+                if not horizontal:
+                    zoom = statistics_camera(spec, i, phase, animate)
+                    axes.set_position([.105-.021*zoom, .402, .84+.042*zoom, .316+.016*zoom])
                 example, average = sample_example_frame(stage, phase, animate)
                 movement = statistics_motion(spec, i, phase, animate)
                 progress = movement["progress"]
@@ -799,7 +802,7 @@ def render_statistics_plot(spec, output, horizontal, duration, animate):
                     if movement["kind"] == "collect":
                         raw_left, raw_right = axes.get_xlim()
                         fraction = (stage["sample_x"][j]-raw_left)/(raw_right-raw_left) if i == changed else (stage["sample_x"][j]+1)/5
-                        x0, y0 = .12+.81*fraction, .355
+                        x0, y0 = .105+.84*fraction, .355
                         x1, y1 = slot_x, .757
                     else:
                         x0, y0, x1, y1 = slot_x, .757, .50, .727
