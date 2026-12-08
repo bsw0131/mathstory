@@ -28,7 +28,7 @@ from shorts_math import LATEX_BLOCK, VISUAL_NAMES, geometry_mark_paths, geometry
 from shorts_fonts import FAMILY as TEXT_FAMILY, FONT_NAMES, find_font_directory
 from shorts_verify import MathVerificationError, math_sensitive, validate_text, validate_visual, verify_same_geometry, verify_same_graph
 from shorts_repair import monte_carlo_points, repair_script
-from shorts_statistics import PACE_OPTIONS, STAT_COLORS, chart_frame, paced_phase, previous_histogram, progressive_count, running_frame, sample_example_frame, statistics_hook, validate_statistics_scene
+from shorts_statistics import PACE_OPTIONS, STAT_COLORS, chart_frame, paced_phase, previous_histogram, progressive_count, running_frame, sample_example_frame, statistics_hook, statistics_motion, validate_statistics_scene
 from shorts_engine_tools import geogebra_commands, render_engines, rsa_visual, solved_equation
 
 
@@ -880,6 +880,8 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
                 phase = speech_phase(speech, start/FPS, max(1, frames-1)/FPS)
                 values, label = chart_frame(lines, lines["stage"], phase, motion)
                 example, average = sample_example_frame(stage, phase, motion)
+                effect = statistics_motion(lines, lines["stage"], phase, motion)
+                progress = effect["progress"]
                 for j, number in enumerate(example):
                     x = 282 + j*120
                     draw(rectangle(x-52, 422, x+52, 505), "5B4121", start=start, end=end)
@@ -889,6 +891,16 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
                         px, py = point(value, ymin)
                         py += 80
                         draw(rectangle(px-8, py-8, px+8, py+8), WARM_ORANGE, start=start, end=end)
+                if example and effect["kind"] in {"collect", "combine"} and progress < 1:
+                    for j in (range(len(example)) if effect["kind"] == "combine" else [len(example)-1]):
+                        if effect["kind"] == "collect":
+                            x0, y0 = point(stage["sample_x"][j], ymin)
+                            y0 += 80
+                            x1, y1 = 282 + j*120, 463
+                        else:
+                            x0, y0, x1, y1 = 282+j*120, 463, 522, 552
+                        x, y = x0+(x1-x0)*progress, y0+(y1-y0)*progress
+                        draw(rectangle(x-7, y-7, x+7, y+7), WARM_ORANGE, start=start, end=end)
                 if average:
                     text(552, 47, average, color=WARM_ORANGE, start=start, end=end, fade_in=False)
                 if lines["view"] == "bars":
@@ -1701,9 +1713,23 @@ def render_math_clip(spec, folder, video_format, frames, motion, preference, rep
         encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True)
         digest = hashlib.sha256(worker.read_bytes() + encoded.encode("utf-8")).hexdigest()[:24]
         destination = folder / (digest + (".mp4" if engine == "manim" or spec["kind"] == "statistics" else ".gif"))
-        if destination.is_file() and destination.stat().st_size:
+        def playable():
+            if not destination.is_file() or not destination.stat().st_size:
+                return False
+            check = subprocess.run([find_ffmpeg(), "-v", "error", "-xerror", "-nostdin", "-i", str(destination),
+                                    "-map", "0:v:0", "-frames:v", "1", "-progress", "pipe:1", "-f", "null", "-"],
+                                   capture_output=True, timeout=15,
+                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            return check.returncode == 0 and bool(re.search(rb"(?m)^frame=\s*1\s*$", check.stdout))
+
+        try:
+            cached = playable()
+        except (OSError, subprocess.TimeoutExpired):
+            cached = False
+        if cached:
             report(f"{name} 수학 장면 재사용")
             return destination
+        destination.unlink(missing_ok=True)
         request = folder / f"{digest}.json"
         request.write_text(encoded, encoding="utf-8")
         report(f"{name} 수학 애니메이션 생성 중")
@@ -1716,12 +1742,13 @@ def render_math_clip(spec, folder, video_format, frames, motion, preference, rep
                 cwd=folder, env=env, capture_output=True, timeout=120,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
-            if result.returncode == 0 and destination.is_file() and destination.stat().st_size:
+            if result.returncode == 0 and playable():
                 report(f"{name} 수학 장면 생성 완료")
                 return destination
         except (OSError, subprocess.TimeoutExpired):
             pass
         destination.unlink(missing_ok=True)
+        report(f"{name} 장면 검사 실패 · 다음 렌더러로 재제작")
     report("수학 장면을 기본 벡터로 생성 중")
     return None
 
