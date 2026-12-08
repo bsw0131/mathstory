@@ -270,11 +270,14 @@ STRUCTURED_PLANNERS = (
 )
 
 
-def repair_script(script):
+def repair_script(script, *, title=""):
     """Return verified text, audit notes, and optional structured visual plans."""
     blocks = [block.strip() for block in re.split(r"\n\s*\n", script) if block.strip()]
     distinct_statistics = {topic for block in blocks if (topic := topic_for(block))}
-    if len(blocks) > 1 and (len(distinct_statistics) > 1 or (any(
+    related_clt = (distinct_statistics <= {"clt", "distribution"}
+                   and topic_for(title + "\n" + script) == "clt"
+                   and bool(re.search(r"표본|뽑|평균", script)))
+    if len(blocks) > 1 and ((len(distinct_statistics) > 1 and not related_clt) or (any(
             is_monte_carlo_pi(block) or topic_for(block) or "평행사변형" in block for block in blocks) and any(
             re.search(r"(?<![A-Za-z])RSA(?![A-Za-z])|피타고라스|일차방정식|함수\s*그래프", block, re.IGNORECASE)
             for block in blocks))):
@@ -291,7 +294,7 @@ def repair_script(script):
                 specs.append({"kind": "ordinary", "title": "수학 설명"})
         return "\n".join(passages), notes, (passages, specs)
     for planner, note in STRUCTURED_PLANNERS:
-        plan = planner(script)
+        plan = planner(script, title=title) if planner is statistics_plan else planner(script)
         if plan:
             text, passages, specs = plan
             return text, [note], (passages, specs)
