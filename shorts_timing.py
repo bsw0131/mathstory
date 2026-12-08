@@ -59,6 +59,25 @@ def narrated_stage_passages(script, planned):
     return result
 
 
+def clt_stage_passages(script, planned):
+    """Keep the introduction, draw, average, repetition and comparison in narration order."""
+    if len(planned) != 5:
+        return narrated_stage_passages(script, planned)
+    draw = re.search(r"(?:이번에는|이제는|이제|다음에는)\s+한\s*번에\s*(?:다섯|5)\s*개", script)
+    if draw:
+        average = re.search(r"(?<=뽑아서)\s+(?=평균)|(?<=뽑아)\s+(?=평균)|(?<=[.!?])\s+(?=(?:다섯|5)\s*(?:값|개를)\s*더)", script[draw.start():])
+        if average:
+            average_at = draw.start() + average.end()
+            repeated = re.search(r"(?:이걸|이것을|이\s*과정을|이렇게)\s*(?:[\d,]+|이천)?\s*(?:번\s*)?반복", script[average_at:])
+            if repeated:
+                repeat_at = average_at + repeated.start()
+                compare = re.search(r"(?:이제|이번에는|다음에는)\s*한\s*번에\s*(?:서른|30)\s*개", script[repeat_at:])
+                if compare:
+                    boundaries = (0, draw.start(), average_at, repeat_at, repeat_at + compare.start(), len(script))
+                    return [script[a:b].strip() for a,b in zip(boundaries, boundaries[1:])]
+    return narrated_stage_passages(script, planned)
+
+
 def speech_phase(windows, elapsed, duration):
     """Advance during speech and hold through longer gaps."""
     if not windows:
