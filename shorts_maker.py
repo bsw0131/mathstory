@@ -864,6 +864,10 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
                     x = 282 + j*120
                     draw(rectangle(x-52, 422, x+52, 505), "5B4121", start=start, end=end)
                     text(463, 45, number, x=x, start=start, end=end, fade_in=False)
+                for value in stage.get("sample_x", [])[:len(example)]:
+                    if xmin <= value <= xmax:
+                        px, py = point(value, ymax*0.035)
+                        draw(rectangle(px-8, py-8, px+8, py+8), WARM_ORANGE, start=start, end=end)
                 if average:
                     text(552, 47, average, color=WARM_ORANGE, start=start, end=end, fade_in=False)
                 if lines["view"] == "bars":
@@ -900,11 +904,15 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
         curve = lines.get("curve", []) if stage.get("show_reference", True) else []
         for a, b in zip(curve, curve[1:]):
             draw(pencil_outline([point(*a), point(*b)], 4), PAPER_WHITE)
-        ticks = lines.get("x_ticks", [[xmin, f"{xmin:g}"], [xmax, f"{xmax:g}"]])
+        if stage.get("explain_shape"):
+            text(top+105, 41, "작은 값 · 자주", x=475, color=WARM_ORANGE, fade_in=False)
+            text(bottom-130, 41, "큰 값 · 드물게", x=725, color=MUTED_LABEL, fade_in=False)
+        ticks = ([[n-1, str(n)] for n in range(6)] if stage.get("raw_axis") else
+                 lines.get("x_ticks", [[xmin, f"{xmin:g}"], [xmax, f"{xmax:g}"]]))
         for value, label in ticks:
             x, _ = point(value, ymin)
             text(bottom+44, 32, label, x=round(x), color=MUTED_LABEL)
-        text(bottom+107, 42, lines["axis_label"], color=MUTED_LABEL)
+        text(bottom+107, 42, "뽑힌 숫자" if stage.get("raw_axis") else lines["axis_label"], color=MUTED_LABEL)
     elif variant == "monte-carlo-pi":
         stage = lines["stage"]
         left, top, side = 252, 585, 540
