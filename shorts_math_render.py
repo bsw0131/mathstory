@@ -148,7 +148,7 @@ def render_manim(spec, output, horizontal, duration, animate):
                 self.show_running_statistics(spec, axes, canvas)
                 return
             if spec.get("curve"):
-                curve = VMobject(stroke_color=STAT_COLORS["reference"], stroke_width=3)
+                curve = VMobject(stroke_color=spec.get("reference_color", STAT_COLORS["reference"]), stroke_width=3)
                 curve.set_points_as_corners([axes.c2p(x, y) for x, y in spec["curve"]])
             times = spec["step_times"]
             label = VGroup()
@@ -732,7 +732,7 @@ def render_statistics_plot(spec, output, horizontal, duration, animate):
     if spec.get("x_ticks"):
         axes.set_xticks([x for x, _ in spec["x_ticks"]], [name for _, name in spec["x_ticks"]])
     if spec.get("curve"):
-        reference_curve, = axes.plot(*zip(*spec["curve"]), color=STAT_COLORS["reference"], linewidth=1.6,
+        reference_curve, = axes.plot(*zip(*spec["curve"]), color=spec.get("reference_color", STAT_COLORS["reference"]), linewidth=1.6,
                                      zorder=5, label="표준정규분포")
         curve_legend = axes.legend(loc="upper right", prop=font, labelcolor=FOREGROUND, facecolor=BACKGROUND,
                                    edgecolor=GRID, fontsize=10)
