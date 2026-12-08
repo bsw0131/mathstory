@@ -827,7 +827,7 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
 
     if variant == "statistics-hook":
         caption, series = lines["preview"]
-        stop = min(frames, round(1.75*FPS))
+        stop = frames if lines.get("persistent") else min(frames, round(1.75*FPS))
         peak = max((value for points in series for _, value in points), default=0)
         floor = min(0, min((value for points in series for _, value in points), default=0))
         for index, points in enumerate(series):
@@ -884,8 +884,8 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
                 progress = effect["progress"]
                 for j, number in enumerate(example):
                     x = 282 + j*120
-                    draw(rectangle(x-52, 422, x+52, 505), "5B4121", start=start, end=end)
-                    text(463, 45, number, x=x, start=start, end=end, fade_in=False)
+                    draw(rectangle(x-52, 445, x+52, 522), "5B4121", start=start, end=end)
+                    text(483, 45, number, x=x, start=start, end=end, fade_in=False)
                 for value in stage.get("sample_x", [])[:len(example)]:
                     if xmin <= value <= xmax:
                         px, py = point(value, ymin)
@@ -896,9 +896,9 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
                         if effect["kind"] == "collect":
                             x0, y0 = point(stage["sample_x"][j], ymin)
                             y0 += 80
-                            x1, y1 = 282 + j*120, 463
+                            x1, y1 = 282 + j*120, 483
                         else:
-                            x0, y0, x1, y1 = 282+j*120, 463, 522, 552
+                            x0, y0, x1, y1 = 282+j*120, 483, 522, 552
                         x, y = x0+(x1-x0)*progress, y0+(y1-y0)*progress
                         draw(rectangle(x-7, y-7, x+7, y+7), WARM_ORANGE, start=start, end=end)
                 if average:
@@ -2326,7 +2326,8 @@ def render_attempt(output, scenes, media, seconds, report, *,
                     line = (f"Dialogue: 2,{subtitle_time(0)},{subtitle_time(frames)},Caption,,0,0,0,,"
                             + fr"{{\an5\pos(522,480)\fs52\c&H{PAPER_WHITE}&}}{scene_title}")
                     (work / f"card-{index:02d}.ass").write_text(SUBTITLE_STYLES + line + "\n", encoding="utf-8")
-                if index == 0 and structured and video_format == SHORTS and motion:
+                persistent_hook = structured and spec.get("topic") == "clt"
+                if structured and video_format == SHORTS and (persistent_hook or (index == 0 and motion)):
                     preview = None
                     if spec["kind"] == "statistics":
                         preview = statistics_hook(spec)
@@ -2337,7 +2338,8 @@ def render_attempt(output, scenes, media, seconds, report, *,
                             preview = (f"점 {limit:,}개로 구한 π ≈ {4*hits/limit:.4f}", [])
                     if preview:
                         hook = work / "statistics-hook.ass"
-                        write_card(hook, ("", {"preview": preview}, "statistics-hook"), frames, False)
+                        write_card(hook, ("", {"preview": preview, "persistent": persistent_hook}, "statistics-hook"),
+                                   frames, False)
                         overlay = work / f"card-{index:02d}.ass"
                         if overlay.is_file():
                             events = [line for line in hook.read_text(encoding="utf-8").splitlines()
