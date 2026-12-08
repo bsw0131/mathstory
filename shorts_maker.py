@@ -28,7 +28,7 @@ from shorts_math import LATEX_BLOCK, VISUAL_NAMES, geometry_mark_paths, geometry
 from shorts_fonts import FAMILY as TEXT_FAMILY, FONT_NAMES, find_font_directory
 from shorts_verify import MathVerificationError, math_sensitive, validate_text, validate_visual, verify_same_geometry, verify_same_graph
 from shorts_repair import monte_carlo_points, repair_script
-from shorts_statistics import PACE_OPTIONS, chart_frame, paced_phase, previous_histogram, progressive_count, running_frame, sample_example_frame
+from shorts_statistics import PACE_OPTIONS, STAT_COLORS, chart_frame, paced_phase, previous_histogram, progressive_count, running_frame, sample_example_frame, statistics_hook, validate_statistics_scene
 from shorts_engine_tools import geogebra_commands, render_engines, rsa_visual, solved_equation
 
 
@@ -718,6 +718,10 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
                     position = x + round((index - (slots-1)/2)*spacing)
                     text(y, size, glyph, x=position, color=color, start=begin, end=end, fade_in=False)
 
+    def statistics_color(role):
+        color = STAT_COLORS[role]
+        return color[5:7] + color[3:5] + color[1:3]
+
     def trace(vertices, start, steps):
         points = pencil_points(vertices)
         steps = min(steps, window, max(0, frames - start - 3))
@@ -821,11 +825,27 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
             if window else ""
         ))
 
-    if variant == "statistics":
+    if variant == "statistics-hook":
+        caption, series = lines["preview"]
+        stop = min(frames, round(1.75*FPS))
+        peak = max((value for points in series for _, value in points), default=0)
+        floor = min(0, min((value for points in series for _, value in points), default=0))
+        for index, points in enumerate(series):
+            left, width = ((255+index*305, 260) if len(series) > 1 else (330, 384))
+            first, last = points[0][0], points[-1][0]
+            if first == last or peak == floor:
+                continue
+            plotted = [(left+(value-first)/(last-first)*width, 426-(height-floor)/(peak-floor)*86)
+                       for value, height in points]
+            paths = [pencil_outline([a,b], 5) for a,b in zip(plotted, plotted[1:]) if a != b]
+            if paths:
+                draw(" ".join(paths), statistics_color("sample" if index == 0 else "estimate"), end=stop)
+        text(300 if series else 395, 53, caption, color=PAPER_WHITE, end=stop, fade_in=False)
+    elif variant == "statistics":
         stage = lines["stages"][lines["stage"]]
         xmin, xmax = lines["x"]
         ymin, ymax = lines["y"]
-        left, right, top, bottom = 147, 897, 605, 1065
+        left, right, top, bottom = 126, 950, 570, 1065
 
         def point(x, y):
             return (left + (x-xmin) / (xmax-xmin) * (right-left),
@@ -834,7 +854,7 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
         for i in range(5):
             y = top + i * (bottom-top) / 4
             draw(rectangle(left, y, right, y+2), CHART_GRID)
-            text(round(y), 29, f"{ymax - i*(ymax-ymin)/4:.2g}", x=104, color=MUTED_LABEL)
+            text(round(y), 34, f"{ymax - i*(ymax-ymin)/4:.2g}", x=84, color=MUTED_LABEL)
         draw(rectangle(left, top, left+2, bottom), MUTED_LABEL)
         base = max(ymin, min(ymax, 0))
         points = stage["points"]
@@ -892,7 +912,7 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
                                 px, py = point(x, ymax*0.035)
                                 shapes.append(rectangle(px-4, py-4, px+4, py+4))
                     if shapes:
-                        draw(" ".join(shapes), "D69D59", start=start, end=end)
+                        draw(" ".join(shapes), statistics_color("sample"), start=start, end=end)
                 else:
                     paths = [pencil_outline([point(*a), point(*b)], 6) for a, b in zip(values, values[1:]) if a != b]
                     if paths:
@@ -903,7 +923,7 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
             dashed(point(xmin, reference), point(xmax, reference), 0)
         curve = lines.get("curve", []) if stage.get("show_reference", True) else []
         for a, b in zip(curve, curve[1:]):
-            draw(pencil_outline([point(*a), point(*b)], 4), PAPER_WHITE)
+            draw(pencil_outline([point(*a), point(*b)], 4), statistics_color("reference"))
         if stage.get("explain_shape"):
             text(top+105, 41, "작은 값 · 자주", x=475, color=WARM_ORANGE, fade_in=False)
             text(bottom-130, 41, "큰 값 · 드물게", x=725, color=MUTED_LABEL, fade_in=False)
@@ -912,7 +932,7 @@ def write_card(path, card, frames, motion, *, heading=None, focus_at=None, step_
         for value, label in ticks:
             x, _ = point(value, ymin)
             text(bottom+44, 32, label, x=round(x), color=MUTED_LABEL)
-        text(bottom+107, 42, "뽑힌 숫자" if stage.get("raw_axis") else lines["axis_label"], color=MUTED_LABEL)
+        text(bottom+107, 46, "뽑힌 숫자" if stage.get("raw_axis") else lines["axis_label"], color=MUTED_LABEL)
     elif variant == "monte-carlo-pi":
         stage = lines["stage"]
         left, top, side = 252, 585, 540
@@ -1948,6 +1968,11 @@ def render_attempt(output, scenes, media, seconds, report, *,
     rejected = {}
     if proof:
         for i, (passage, spec) in enumerate(zip(passages, specs)):
+            if spec["kind"] == "statistics":
+                try:
+                    validate_statistics_scene(spec)
+                except ValueError as error:
+                    raise MathVerificationError(f"장면 {i+1}의 통계 데이터 검증 실패: {error}") from error
             key = (i, scenes[i][0], passage)
             if key in edits and spec["kind"] != "ordinary":
                 edit = dict(edits[key])
@@ -2065,7 +2090,8 @@ def render_attempt(output, scenes, media, seconds, report, *,
                     if math_engine != MATH_ENGINES[0]:
                         engine = math_engine
                     continuous_spec = {**spec, "continuous": True,
-                                       "title": "" if duplicate_heading(spec["title"]) else spec["title"],
+                                       "title": "" if duplicate_heading(spec["title"]) or (kind == "statistics" and headline)
+                                       else spec["title"],
                                        "stage_paces": {str(j): item["pace"] for j, item in enumerate(preferences) if item["pace"]},
                                        "speech_windows": [timeline[i].get("speech", []) for i in indices],
                                        "step_times": [(timeline[i]["offset"] - origin) / FPS for i in indices]}
@@ -2251,8 +2277,28 @@ def render_attempt(output, scenes, media, seconds, report, *,
                 elif structured and edit.get("heading") and not duplicate_heading(edit["heading"]):
                     scene_title = ass_text(edit["heading"])
                     line = (f"Dialogue: 2,{subtitle_time(0)},{subtitle_time(frames)},Caption,,0,0,0,,"
-                            + fr"{{\an5\pos(522,437)\fs52\c&H{PAPER_WHITE}&}}{scene_title}")
+                            + fr"{{\an5\pos(522,480)\fs52\c&H{PAPER_WHITE}&}}{scene_title}")
                     (work / f"card-{index:02d}.ass").write_text(SUBTITLE_STYLES + line + "\n", encoding="utf-8")
+                if index == 0 and structured and video_format == SHORTS and motion:
+                    preview = None
+                    if spec["kind"] == "statistics":
+                        preview = statistics_hook(spec)
+                    elif spec["kind"] == "monte-carlo-pi":
+                        limit = max(row.get("count", 0) for row in specs if row["kind"] == "monte-carlo-pi")
+                        if limit:
+                            hits = sum(hit for _, _, hit in monte_carlo_points(limit, spec["seed"]))
+                            preview = (f"점 {limit:,}개로 구한 π ≈ {4*hits/limit:.4f}", [])
+                    if preview:
+                        hook = work / "statistics-hook.ass"
+                        write_card(hook, ("", {"preview": preview}, "statistics-hook"), frames, False)
+                        overlay = work / f"card-{index:02d}.ass"
+                        if overlay.is_file():
+                            events = [line for line in hook.read_text(encoding="utf-8").splitlines()
+                                      if line.startswith("Dialogue:")]
+                            with overlay.open("a", encoding="utf-8") as output_events:
+                                output_events.write("\n".join(events) + "\n")
+                        else:
+                            hook.replace(overlay)
                 segment = f"scene-{index:02d}.mp4"
                 if captions and caption_passage:
                     write_subtitles(work / f"caption-{index:02d}.ass", caption_passage, frames, timing.get("ranges"),
