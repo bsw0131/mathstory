@@ -14,7 +14,7 @@ from xml.etree import ElementTree
 
 from shorts_fonts import FAMILY, FONT_NAMES, find_font_directory
 from shorts_math import geometry_mark_paths, geometry_points_for, mathtext_formula, parallelogram_marks, parallelogram_points
-from shorts_statistics import chart_frame, paced_phase, previous_histogram, progressive_count, running_frame
+from shorts_statistics import chart_frame, paced_phase, previous_histogram, progressive_count, running_frame, sample_example_frame
 from shorts_timing import stage_speech_phase
 
 
@@ -134,8 +134,8 @@ def render_manim(spec, output, horizontal, duration, animate):
             ymin, ymax = spec["y"]
             axes = Axes(x_range=[xmin, xmax, (xmax-xmin)/4], y_range=[ymin, ymax, (ymax-ymin)/4],
                         x_length=canvas*0.77, y_length=2.45,
-                        axis_config={"color": GUIDE, "stroke_width": 2, "include_tip": False}).shift(0.23 * UP)
-            self.add(axes, self.label(spec["axis_label"], 22, canvas, GUIDE).move_to(1.25 * DOWN))
+                        axis_config={"color": GUIDE, "stroke_width": 2, "include_tip": False}).shift(0.44 * UP)
+            self.add(axes, self.label(spec["axis_label"], 20, canvas, GUIDE).move_to(1.10 * DOWN))
             for value, label in spec.get("x_ticks", [[xmin, f"{xmin:g}"], [xmax, f"{xmax:g}"]]):
                 self.add(self.label(label, 18, 1, GUIDE).next_to(axes.c2p(value, ymin), DOWN, buff=0.08))
             for i in range(5):
@@ -152,8 +152,9 @@ def render_manim(spec, output, horizontal, duration, animate):
             guide = VGroup()
             chart = VGroup()
             prior = VGroup()
+            cards = VGroup()
             reminder = self.label("이전 표본 분포", 18, canvas, GUIDE).move_to(1.65 * UP)
-            self.add(prior, chart, label, guide)
+            self.add(prior, chart, label, guide, cards)
             last = None
             for index, (stage, start, end) in enumerate(zip(spec["stages"], times, [*times[1:], duration])):
                 self.hold_until(start)
@@ -170,11 +171,17 @@ def render_manim(spec, output, horizontal, duration, animate):
                     nonlocal last
                     phase = stage_speech_phase(spec, index, phase*(end-start), end-start)
                     points, display = chart_frame(spec, index, phase, animate)
-                    key = (index, len(points), display)
+                    example, average = sample_example_frame(stage, phase, animate)
+                    key = (index, len(points), display, len(example), average)
                     if key == last:
                         return
                     last = key
-                    label.become(VGroup(self.label(display, 27, canvas - 0.18, ACCENT).move_to(1.72 * DOWN)))
+                    label.become(VGroup(self.label(display, 24, canvas - 0.25, ACCENT).move_to(1.46 * DOWN)))
+                    chips = [self.label(value, 23, 0.54).move_to(2.08*UP + (i-2)*0.61*RIGHT)
+                             for i, value in enumerate(example)]
+                    if average:
+                        chips.append(self.label(average, 22, canvas - 0.22, ACCENT).move_to(1.73*UP))
+                    cards.become(VGroup(*chips))
                     if spec["view"] == "bars":
                         base = max(ymin, min(0, ymax))
                         history, opacity = previous_histogram(spec, index, phase, animate)
@@ -212,7 +219,7 @@ def render_manim(spec, output, horizontal, duration, animate):
             unit = self.label("회", 24, 0.6)
             metric = self.label(spec["stages"][0]["metric"], 22, canvas-0.2)
             row = VGroup(tally, unit, metric, number)
-            baseline = 1.72 * DOWN
+            baseline = 1.46 * DOWN
             unit.move_to(baseline + 0.22 * canvas * LEFT)
             metric.move_to(baseline + 0.02 * canvas * RIGHT)
             initial = ("앞면", "뒷면") if spec["trial_kind"] == "coin" else (
@@ -682,7 +689,7 @@ def render_statistics_plot(spec, output, horizontal, duration, animate):
         import imageio_ffmpeg
         ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
     figure = plt.figure(figsize=(9.6, 5.4) if horizontal else (5.4, 9.6), dpi=100, facecolor=BACKGROUND)
-    axes = figure.add_axes([0.16, 0.37, 0.72, 0.35], facecolor=BACKGROUND)
+    axes = figure.add_axes([0.16, 0.415, 0.72, 0.295], facecolor=BACKGROUND)
     axes.set(xlim=spec["x"], ylim=spec["y"])
     axes.grid(color=GRID, alpha=0.7)
     axes.tick_params(colors=GUIDE, labelsize=10)
@@ -697,9 +704,12 @@ def render_statistics_plot(spec, output, horizontal, duration, animate):
         reference_curve, = axes.plot(*zip(*spec["curve"]), color=FOREGROUND, linewidth=1.4, zorder=5, label="표준정규분포")
         curve_legend = axes.legend(loc="upper right", prop=font, labelcolor=FOREGROUND, facecolor=BACKGROUND,
                                    edgecolor=GRID, fontsize=10)
-    if spec.get("title"):
-        figure.text(0.5, 0.76, spec["title"], ha="center", color=FOREGROUND, fontsize=17, fontproperties=font)
-    label = figure.text(0.16, 0.29, "", ha="left", color=ACCENT, fontsize=14, fontproperties=font)
+    chart_title = figure.text(0.5, 0.77, spec.get("title", ""), ha="center", color=FOREGROUND, fontsize=17, fontproperties=font)
+    label = figure.text(0.16, 0.327, "", ha="left", color=ACCENT, fontsize=13, fontproperties=font)
+    chips = [figure.text(0.26+j*0.12, 0.795, "", ha="center", color=FOREGROUND, fontsize=14,
+                         bbox={"boxstyle": "round,pad=0.26", "facecolor": "#21415B", "edgecolor": GUIDE},
+                         visible=False) for j in range(5)]
+    average_label = figure.text(0.5, 0.748, "", ha="center", color=ACCENT, fontsize=13, fontproperties=font)
     trace, = axes.plot([], [], color=ACCENT, linewidth=2.6)
     running = "running_totals" in spec
     if running:
@@ -726,6 +736,13 @@ def render_statistics_plot(spec, output, horizontal, duration, animate):
                 i = max(0, bisect_right(starts, now)-1)
                 stage = stages[i]
                 phase = stage_speech_phase(spec, i, now-starts[i], ends[i]-starts[i]) if animate else 1
+                example, average = sample_example_frame(stage, phase, animate)
+                for j, chip in enumerate(chips):
+                    chip.set_visible(j < len(example))
+                    if j < len(example):
+                        chip.set_text(example[j])
+                average_label.set_text(average)
+                chart_title.set_visible(not example)
                 if i != changed:
                     label.set_text(stage["caption"])
                     if spec.get("curve"):
