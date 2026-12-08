@@ -187,6 +187,15 @@ def previous_histogram(spec, index, phase, animate=True):
     return spec["stages"][index-1]["points"], 0.48 * (1 - max(0, count-12)/108)
 
 
+def sample_example_frame(stage, phase, animate=True):
+    values = stage.get("sample_example", [])
+    if not values:
+        return (), ""
+    count = min(len(values), 1 + int(phase*len(values)/0.62)) if animate else len(values)
+    average = f'합계 ÷ {len(values)}  →  평균 ≈ {stage["example_mean"]}' if not animate or phase >= 0.66 else ""
+    return values[:count], average
+
+
 def clt_experiment():
     stages, narration = [], []
     for n in (1, 5, 30):
@@ -195,6 +204,16 @@ def clt_experiment():
                         for i in range(0, len(values), n)]
         counts = sorted(set(range(1, 31)) | {round(2000 ** (i/100)) for i in range(40, 101)})
         graphs = [histogram(standardized[:count], -4, 4, 32) for count in counts]
+        if n == 5:
+            example = values[:n]
+            average = math.fsum(example) / n
+            if not math.isclose((average-1)*math.sqrt(n), standardized[0], abs_tol=1e-12):
+                raise ArithmeticError("시각화할 다섯 표본의 평균이 시뮬레이션과 다릅니다.")
+            stages.append({"points": stages[-1]["points"], "caption": "",
+                           "sample_example": [f"{value:.2f}" for value in example],
+                           "example_mean": f"{average:.2f}", "show_immediately": True,
+                           "show_reference": False})
+            narration.append("이번에는 같은 분포에서 한 번에 다섯 개를 뽑습니다. 다섯 값을 더해 5로 나누고, 이렇게 구한 평균 하나를 기록합니다.")
         stages.append({"points": graphs[-1], "series_counts": counts, "series_histograms": graphs,
                        "sample_label": f"표본 크기 {n}", "initial_observations": standardized[:12],
                        "caption": f"표본 크기 {n} · 표본평균 2,000개"})
@@ -203,7 +222,8 @@ def clt_experiment():
             + ("표준화한 표본평균의 분포를 그립니다." if n == 1 else
                "표본평균을 표준화하면 표본 크기가 커질수록 표준정규분포에 가까워집니다."))
     curve = [(i / 20, normal_density(i / 20)) for i in range(-80, 81)]
-    peak = max(y for stage in stages for count, graph in zip(stage["series_counts"], stage["series_histograms"])
+    peak = max(y for stage in stages if "series_counts" in stage
+               for count, graph in zip(stage["series_counts"], stage["series_histograms"])
                if count >= 12 for _, y in graph)
     stages[0]["show_reference"] = False
     stages.insert(0, {"points": stages[0]["points"], "caption": "오른쪽 꼬리가 긴 지수분포",
