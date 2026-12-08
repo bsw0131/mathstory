@@ -169,7 +169,7 @@ def render_manim(spec, output, horizontal, duration, animate):
                     self.remove(raw_ticks, ticks)
                     self.add(raw_ticks if raw else ticks)
                     axes_label.become(self.label("뽑힌 숫자" if raw else spec["axis_label"], 20, canvas, GUIDE)
-                                      .move_to(1.10 * DOWN))
+                                      .move_to((1.54 if stage.get("sample_example") else 1.10) * DOWN))
                 if spec.get("curve"):
                     if stage.get("show_reference", True):
                         self.add(curve)
@@ -194,7 +194,7 @@ def render_manim(spec, output, horizontal, duration, animate):
                     if average:
                         chips.append(self.label(average, 22, canvas - 0.22, ACCENT).move_to(1.73*UP))
                     cards.become(VGroup(*chips))
-                    hints = [Dot(axes.c2p(x, ymax*0.035), radius=0.05, color=ACCENT)
+                    hints = [Dot(axes.c2p(x, ymin) + 0.36 * DOWN, radius=0.05, color=ACCENT)
                              for x in stage.get("sample_x", [])[:len(example)] if xmin <= x <= xmax]
                     if stage.get("explain_shape"):
                         hints.extend((self.label("작은 값 · 자주", 19, 1.65, ACCENT).move_to(axes.c2p(-0.18, ymax*0.76)),
@@ -730,7 +730,8 @@ def render_statistics_plot(spec, output, horizontal, duration, animate):
                          visible=False) for j in range(5)]
     average_label = figure.text(0.5, 0.748, "", ha="center", color=STAT_COLORS["estimate"], fontsize=17, fontproperties=font)
     trace, = axes.plot([], [], color=STAT_COLORS["estimate"], linewidth=2.8)
-    sample_dots, = axes.plot([], [], "o", color=ACCENT, markersize=5, zorder=7)
+    sample_dots, = axes.plot([], [], "o", color=ACCENT, markersize=6, zorder=7,
+                            transform=axes.get_xaxis_transform(), clip_on=False)
     shape_notes = [
         axes.annotate("작은 값 · 자주", xy=(-0.85, 0.76), xytext=(0.75, 0.82), textcoords="axes fraction",
                       ha="right", color=ACCENT, fontproperties=font, fontsize=10,
@@ -774,7 +775,7 @@ def render_statistics_plot(spec, output, horizontal, duration, animate):
                 average_label.set_fontsize(17 + emphasis*2)
                 chart_title.set_visible(not example)
                 sampled = stage.get("sample_x", [])[:len(example)]
-                sample_dots.set_data(sampled, [spec["y"][1]*0.035]*len(sampled))
+                sample_dots.set_data(sampled, [-0.17]*len(sampled))
                 if i != changed:
                     if shape_notes:
                         raw = stage.get("raw_axis", False)
@@ -782,7 +783,8 @@ def render_statistics_plot(spec, output, horizontal, duration, animate):
                         axes.set_xticks(range(-1, 5) if raw else range(-4, 5, 2),
                                         range(6) if raw else range(-4, 5, 2))
                         axes.set_xlabel("뽑힌 숫자" if raw else spec["axis_label"],
-                                        color=FOREGROUND, fontproperties=font, labelpad=7)
+                                        color=FOREGROUND, fontproperties=font,
+                                        labelpad=30 if stage.get("sample_example") else 7)
                         for note in shape_notes:
                             note.set_visible(stage.get("explain_shape", False))
                     label.set_text(stage["caption"])
