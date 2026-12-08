@@ -232,18 +232,49 @@ def keep_with_next(word):
     return word in {"한", "두", "세", "네", "몇", "각", "이", "그", "저", "모든", "같은"} or word.isdecimal()
 
 
+CAPTION_QUANTITY = re.compile(
+    r"(?:[+-]?\d[\d,]*(?:\.\d+)?|[영공일이삼사오육칠팔구십백천만억조]+|"
+    r"한|두|세|네|다섯|여섯|일곱|여덟|아홉|열|스무|서른|마흔|쉰|몇)"
+)
+CAPTION_UNIT = re.compile(
+    r"(?:퍼센트|제곱미터|킬로그램|초|분|시간|번|회|개|명|배|살|년|달|일|도|원|점|가지|자리|장|줄|g|kg|cm|mm|m|%)"
+    r"(?:씩|마다|부터|까지|쯤|정도)?(?:은|는|이|가|을|를|에|의|과|와|로|으로|도|만|나|처럼)?"
+    r"[,.!?，。]?"
+)
+
+
+def caption_units(words):
+    """Keep spoken Korean quantities and bound words intact at line and cue breaks."""
+    grouped = []
+    for word in words:
+        if grouped and ((CAPTION_QUANTITY.fullmatch(grouped[-1]) and CAPTION_UNIT.fullmatch(word))
+                        or word in {"뿐", "뿐만", "수", "수도", "것", "것을", "것이", "때", "때는"}):
+            grouped[-1] += " " + word
+        else:
+            grouped.append(word)
+    return grouped
+
+
 def caption_layout(words):
     full = " ".join(words)
-    if len(words) == 1 or caption_width(full) <= CAPTION_MAX_WIDTH:
+    width_full = caption_width(full)
+    if len(words) <= 4 and width_full * 68 <= CAPTION_MAX_WIDTH * CAPTION_FONT_SIZE:
+        lines = [full]
+    elif len(words) == 1 or width_full <= CAPTION_MAX_WIDTH:
         lines = [full]
     else:
-        rows = [(" ".join(words[:i]), " ".join(words[i:])) for i in range(1, len(words))]
-        lines = min(rows, key=lambda pair: (
-            max(map(caption_width, pair))
-            + (30 if not phrase_boundary(pair[0].split()[-1]) else 0)
-            + (160 if keep_with_next(pair[0].split()[-1]) else 0),
-            abs(caption_width(pair[0]) - caption_width(pair[1])),
-        ))
+        def score(i):
+            left, right = map(caption_width, (" ".join(words[:i]), " ".join(words[i:])))
+            before, after = words[i-1], words[i]
+            penalty = 70 if keep_with_next(before) else 0
+            if i == len(words)-1 and len(after) <= 7 and re.search(r"(?:습니다|입니다|합니다|해요|세요)[.!?]?$", after):
+                penalty += 180
+            if phrase_boundary(before):
+                penalty -= 45
+            return max(left, right) + penalty, abs(left-right)
+
+        split = min(range(1, len(words)), key=score)
+        lines = [" ".join(words[:split]), " ".join(words[split:])]
     width = max(1, max(map(caption_width, lines)))
     size = min(CAPTION_FONT_SIZE, CAPTION_MAX_WIDTH * CAPTION_FONT_SIZE // width)
     return lines, max(1, size)
@@ -266,6 +297,7 @@ def subtitle_cues(text):
             words.append(expression)
             offset = end
         words.extend(sentence[offset:].split())
+        words = caption_units(words)
         while words:
             if len(words) == 1 or caption_width(" ".join(words)) <= 2 * CAPTION_MAX_WIDTH * CAPTION_FONT_SIZE / 59:
                 full = caption_layout(words)
@@ -421,7 +453,7 @@ def write_subtitles(path, passage, frames, spoken_ranges=None, *, displayed_equa
                     return match[0].replace(value, "화면의 식") if normalized == displayed else match[0]
                 updated = CAPTION_RELATION.sub(describe, " ".join(cue))
                 if updated != " ".join(cue):
-                    cue, size = caption_layout(updated.split())
+                    cue, size = caption_layout(caption_units(updated.split()))
             timing = f"{subtitle_time(start)},{subtitle_time(end)},Caption,,0,0,0,,"
             half_width = round(max(caption_width(line) for line in cue) * size / CAPTION_FONT_SIZE / 2) + 22
             line_height = round(CAPTION_LINE_HEIGHT * size / CAPTION_FONT_SIZE)
