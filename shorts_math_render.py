@@ -15,6 +15,7 @@ from xml.etree import ElementTree
 from shorts_fonts import FAMILY, FONT_NAMES, find_font_directory
 from shorts_math import geometry_mark_paths, geometry_points_for, mathtext_formula, parallelogram_marks, parallelogram_points
 from shorts_statistics import chart_frame, paced_phase, progressive_count, running_frame
+from shorts_timing import stage_speech_phase
 
 
 BACKGROUND = "#0C0E12"
@@ -61,7 +62,19 @@ def render_manim(spec, output, horizontal, duration, animate):
                 x_label = self.label("x", 19, canvas, GUIDE).next_to(axes.x_axis, RIGHT, buff=0.06)
                 y_label = self.label("y", 19, canvas, GUIDE).next_to(axes.y_axis, UP, buff=0.06)
                 self.show(VGroup(axes, x_label, y_label), t * 0.6)
-                if animate:
+                if animate and spec.get("speech_windows"):
+                    self.add(curves)
+                    revealed = curves.copy()
+                    started = self.renderer.time
+                    remaining = max(1/24, duration-started-t)
+                    def reveal(group, alpha):
+                        phase = stage_speech_phase(spec, 0, started + alpha*remaining, duration)
+                        for visible, full in zip(group, revealed):
+                            visible.pointwise_become_partial(full, 0, phase)
+                    reveal(curves, 0)
+                    self.play(UpdateFromAlphaFunc(curves, reveal), run_time=remaining, rate_func=lambda t: t)
+                    curves.become(revealed)
+                elif animate:
                     self.play(LaggedStart(*[Create(curve) for curve in curves], lag_ratio=0.22), run_time=t * 1.3)
                 else:
                     self.add(curves)
@@ -149,6 +162,7 @@ def render_manim(spec, output, horizontal, duration, animate):
 
                 def update(graph, phase):
                     nonlocal last
+                    phase = stage_speech_phase(spec, index, phase*(end-start), end-start)
                     points, display = chart_frame(spec, index, phase, animate)
                     key = (index, len(points), display)
                     if key == last:
@@ -193,6 +207,7 @@ def render_manim(spec, output, horizontal, duration, animate):
             for i, (start, end) in enumerate(zip(times, [*times[1:], duration])):
                 self.hold_until(start)
                 def update(_, phase):
+                    phase = stage_speech_phase(spec, i, phase*(end-start), end-start)
                     count, points, _, result = running_frame(spec, i, phase, animate)
                     coords = [axes.c2p(x, y) for x, y in points]
                     line.set_points_as_corners(coords if len(coords) > 1 else coords * 2)
@@ -627,7 +642,9 @@ def render_matplotlib(spec, output, horizontal, duration, animate):
     try:
         with writer.saving(fig, str(output), 100):
             for frame in range(total):
-                limit = -3 + 6 * min(1, frame / max(1, total * 0.65)) if animate else 3
+                phase = (stage_speech_phase(spec, 0, frame/fps, duration) if spec.get("speech_windows")
+                         else min(1, frame / max(1, total*0.65)))
+                limit = -3 + 6 * phase if animate else 3
                 for line, segment in zip(artists, spec["segments"]):
                     visible = [(x, y) for x, y in segment if x <= limit]
                     line.set_data(*zip(*visible)) if visible else line.set_data([], [])
@@ -689,7 +706,7 @@ def render_statistics_plot(spec, output, horizontal, duration, animate):
                 now = frame/fps
                 i = max(0, bisect_right(starts, now)-1)
                 stage = stages[i]
-                phase = min(1, max(0, (now-starts[i]) / max(0.01, ends[i]-starts[i]))) if animate else 1
+                phase = stage_speech_phase(spec, i, now-starts[i], ends[i]-starts[i]) if animate else 1
                 if i != changed:
                     label.set_text(stage["caption"])
                     guide = stage.get("reference", spec.get("reference"))
@@ -712,8 +729,7 @@ def render_statistics_plot(spec, output, horizontal, duration, animate):
                         seeds = stage["initial_observations"][:count] if not points else []
                         observations.set_data(seeds, [spec["y"][1]*0.035]*len(seeds))
                 if running:
-                    progress = min(1, max(0, (now-starts[i]) / max(0.001, ends[i]-starts[i])))
-                    _, points, display, result = running_frame(spec, i, progress, animate)
+                    _, points, display, result = running_frame(spec, i, phase, animate)
                     trace.set_data(*zip(*points))
                     marker.set_data([points[-1][0]], [points[-1][1]])
                     label.set_text(display)
