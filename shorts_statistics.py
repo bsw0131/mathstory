@@ -8,6 +8,47 @@ import random
 import re
 from statistics import median
 
+STAT_COLORS = {"sample": "#63B7F3", "estimate": "#FFAB52", "reference": "#B9E7BE", "previous": "#8E9DB5"}
+
+
+def validate_statistics_scene(spec):
+    """Check the actual series passed to this scene's renderer."""
+    xmin, xmax = spec["x"]
+    ymin, ymax = spec["y"]
+    if not all(map(math.isfinite, (xmin, xmax, ymin, ymax))) or not (xmin < xmax and ymin < ymax):
+        raise ValueError("통계 그래프의 축 범위가 올바르지 않습니다.")
+    index = spec["stage"]
+    stage = spec["stages"][index]
+    for series in (stage["points"], *stage.get("series_histograms", ())):
+        if not series or any(not math.isfinite(x) or not math.isfinite(y) or x < xmin-1e-9
+                             or x > xmax+1e-9 or y < ymin-1e-9 for x, y in series):
+            raise ValueError("통계 장면에 유효하지 않은 좌표가 있습니다.")
+        if any(a[0] >= b[0] for a, b in zip(series, series[1:])):
+            raise ValueError("통계 장면의 가로축 순서가 올바르지 않습니다.")
+    if "counts" in stage:
+        counts = stage["counts"]
+        if len(counts) != len(stage["points"]) or any(a >= b for a,b in zip(counts,counts[1:])):
+            raise ValueError("누적 시뮬레이션의 시행 순서가 올바르지 않습니다.")
+        for count, (_, value) in zip(counts, stage["points"]):
+            if not math.isclose(value, spec["running_totals"][count-1]/count, abs_tol=1e-12):
+                raise ValueError("그래프와 누적 계산값이 일치하지 않습니다.")
+    if stage.get("sample_example") and stage.get("example_action") == "calculate":
+        values = list(map(Fraction, stage["sample_example"]))
+        if sum(values) != Fraction(stage["example_total"]):
+            raise ValueError("화면 예시의 합계가 표본과 일치하지 않습니다.")
+
+
+def statistics_hook(spec):
+    """Preview computed outcomes without changing the narration or experiment clock."""
+    stages = spec["stages"]
+    if spec["topic"] == "clt":
+        return "한쪽으로 쏠린 값 → 평균을 모으면?", [stages[0]["points"], stages[-1]["points"]]
+    if spec["topic"] == "descriptive":
+        return "같은 자료, 다른 중심  ·  " + "  /  ".join(stage["caption"] for stage in stages[:2]), []
+    if spec["topic"] == "distribution":
+        x, _ = max(stages[0]["points"], key=lambda point: point[1])
+        return f"그래프가 가장 높은 곳  ·  x ≈ {x:g}", [stages[0]["points"]]
+    return "시행을 늘리면?  ·  " + stages[-1]["caption"], [stages[-1]["points"]]
 
 def topic_for(text):
     skewed = re.search(r"한쪽|쏠리|쏠린|치우|꼬리|지수\s*분포", text)
