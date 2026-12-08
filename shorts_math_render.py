@@ -157,7 +157,8 @@ def render_manim(spec, output, horizontal, duration, animate):
             prior = VGroup()
             cards = VGroup()
             examples = VGroup()
-            reminder = self.label("이전 표본 분포", 18, canvas, GUIDE).move_to(1.65 * UP)
+            reminder = self.label("이전 표본 분포", 18, canvas, GUIDE)
+            reminder.move_to(axes.c2p(xmax, ymax) + 0.12*LEFT + 0.15*DOWN, aligned_edge=RIGHT)
             self.add(prior, chart, label, guide, cards, examples)
             raw_ticks = VGroup(*(self.label(str(i), 18, 0.55, GUIDE).next_to(axes.c2p(i-1, ymin), DOWN, buff=0.08)
                                  for i in range(6))) if any(stage.get("raw_axis") for stage in spec["stages"]) else None
@@ -770,7 +771,8 @@ def render_statistics_plot(spec, output, horizontal, duration, animate):
     if any("initial_observations" in stage for stage in stages):
         observations, = axes.plot([], [], "o", color=ACCENT, markersize=4, zorder=6)
         ghost, = axes.plot([], [], color=GUIDE, linewidth=1.4, drawstyle="steps-mid")
-        previous_label = figure.text(0.16, 0.735, "", ha="left", color=GUIDE, fontsize=10, fontproperties=font)
+        previous_label = axes.text(0.04, 0.94, "", transform=axes.transAxes, ha="left", va="top",
+                                   color=GUIDE, fontsize=10, fontproperties=font)
     fps = 24
     writer = FFMpegWriter(fps=fps, codec="libx264", extra_args=["-preset", "veryfast", "-pix_fmt", "yuv420p"])
     try:
