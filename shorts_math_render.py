@@ -141,9 +141,11 @@ def render_manim(spec, output, horizontal, duration, animate):
             for value, label in spec.get("x_ticks", [[xmin, f"{xmin:g}"], [xmax, f"{xmax:g}"]]):
                 ticks.add(self.label(label, 18, 1, GUIDE).next_to(axes.c2p(value, ymin), DOWN, buff=0.08))
             self.add(ticks)
+            numeric_ticks = VGroup()
             for i in range(5):
                 value = ymin + i*(ymax-ymin)/4
-                self.add(self.label(f"{value:.2g}", 15, 0.48, GUIDE).next_to(axes.c2p(xmin, value), LEFT, buff=0.06))
+                numeric_ticks.add(self.label(f"{value:.2g}", 15, 0.48, GUIDE).next_to(axes.c2p(xmin, value), LEFT, buff=0.06))
+            self.add(numeric_ticks)
             if "running_totals" in spec:
                 self.show_running_statistics(spec, axes, canvas)
                 return
@@ -162,17 +164,28 @@ def render_manim(spec, output, horizontal, duration, animate):
             self.add(prior, chart, label, guide, cards, examples)
             raw_ticks = VGroup(*(self.label(str(i), 18, 0.55, GUIDE).next_to(axes.c2p(i-1, ymin), DOWN, buff=0.08)
                                  for i in range(6))) if any(stage.get("raw_axis") for stage in spec["stages"]) else None
+            spread_ticks = VGroup()
             last = None
             for index, (stage, start, end) in enumerate(zip(spec["stages"], times, [*times[1:], duration])):
                 self.hold_until(start)
                 if raw_ticks is not None:
                     raw = stage.get("raw_axis", False)
-                    self.remove(raw_ticks, ticks)
-                    self.add(raw_ticks if raw else ticks)
-                    axes_label.become(self.label("뽑힌 숫자" if raw else spec["axis_label"], 20, canvas, GUIDE)
+                    spread = stage.get("spread_axis")
+                    for group in (raw_ticks, ticks, numeric_ticks, spread_ticks):
+                        self.remove(group)
+                    if spread:
+                        spread_ticks = VGroup(*(self.label(f"{0.6*j:g}", 17, .55, GUIDE)
+                                               .next_to(axes.c2p(xmin+(xmax-xmin)*j/4,ymin), DOWN, buff=.08)
+                                               for j in range(5)))
+                        self.add(spread_ticks)
+                    else:
+                        self.add(raw_ticks if raw else ticks, numeric_ticks)
+                    axis_name = "표본평균 (표준화 전)" if spread else "뽑힌 숫자" if raw else spec["axis_label"]
+                    axes_label.become(self.label(axis_name, 20, canvas, GUIDE)
                                       .move_to((1.54 if stage.get("sample_example") else 1.10) * DOWN))
                 if spec.get("curve"):
                     if stage.get("show_reference", True):
+                        curve.set_points_as_corners([axes.c2p(x,y) for x,y in stage.get("reference_curve", spec["curve"])])
                         self.add(curve)
                     else:
                         self.remove(curve)
@@ -214,7 +227,14 @@ def render_manim(spec, output, horizontal, duration, animate):
                         hints.extend((self.label("작은 값 · 자주", 19, 1.65, ACCENT).move_to(axes.c2p(-0.18, ymax*0.76)),
                                       self.label("큰 값 · 드물게", 19, 1.65, GUIDE).move_to(axes.c2p(2.25, ymax*0.24))))
                     examples.become(VGroup(*hints))
-                    if spec["view"] == "bars":
+                    if stage.get("spread_axis"):
+                        line = VMobject(stroke_color=ACCENT, stroke_width=4)
+                        line.set_points_as_corners([axes.c2p(xmin+(xmax-xmin)*x/2.4, ymin+(ymax-ymin)*y/2.6)
+                                                   for x,y in points])
+                        graph.become(VGroup(line))
+                        prior.become(VGroup())
+                        self.remove(reminder)
+                    elif spec["view"] == "bars":
                         base = max(ymin, min(0, ymax))
                         history, opacity = previous_histogram(spec, index, phase, animate)
                         prior.become(VGroup(*(Line(axes.c2p(x, base), axes.c2p(x, y), stroke_width=12,
@@ -746,6 +766,10 @@ def render_statistics_plot(spec, output, horizontal, duration, animate):
     movers = [figure.text(0, 0, "●", ha="center", va="center", color=STAT_COLORS["estimate"], fontsize=12,
                           visible=False) for _ in range(5)]
     trace, = axes.plot([], [], color=STAT_COLORS["estimate"], linewidth=2.8)
+    spread_baseline, = axes.plot([], [], "--", color=GUIDE, linewidth=1.2)
+    spread_center = axes.axvline(1, color=STAT_COLORS["reference"], linestyle=":", linewidth=1.1, visible=False)
+    spread_label = axes.text(.97, .93, "회색 점선 · n = 5", transform=axes.transAxes,
+                             ha="right", va="top", color=GUIDE, fontproperties=font, fontsize=10, visible=False)
     sample_dots, = axes.plot([], [], "o", color=ACCENT, markersize=6, zorder=7,
                             transform=axes.get_xaxis_transform(), clip_on=False)
     shape_notes = [
@@ -816,10 +840,15 @@ def render_statistics_plot(spec, output, horizontal, duration, animate):
                 if i != changed:
                     if shape_notes:
                         raw = stage.get("raw_axis", False)
-                        axes.set_xlim((-1, 4) if raw else spec["x"])
-                        axes.set_xticks(range(-1, 5) if raw else range(-4, 5, 2),
-                                        range(6) if raw else range(-4, 5, 2))
-                        axes.set_xlabel("뽑힌 숫자" if raw else spec["axis_label"],
+                        if stage.get("spread_axis"):
+                            axes.set(xlim=stage["spread_range"][0], ylim=stage["spread_range"][1])
+                            axes.set_xticks([0, .6, 1.2, 1.8, 2.4])
+                        else:
+                            axes.set(xlim=(-1, 4) if raw else spec["x"], ylim=spec["y"])
+                            axes.set_xticks(range(-1, 5) if raw else range(-4, 5, 2),
+                                            range(6) if raw else range(-4, 5, 2))
+                        axis_name = "표본평균 (표준화 전)" if stage.get("spread_axis") else "뽑힌 숫자" if raw else spec["axis_label"]
+                        axes.set_xlabel(axis_name,
                                         color=FOREGROUND, fontproperties=font,
                                         labelpad=30 if stage.get("sample_example") else 7)
                         for note in shape_notes:
@@ -827,6 +856,8 @@ def render_statistics_plot(spec, output, horizontal, duration, animate):
                     label.set_text(stage["caption"])
                     if spec.get("curve"):
                         visible = stage.get("show_reference", True)
+                        reference_curve.set_data(*zip(*stage.get("reference_curve", spec["curve"])))
+                        curve_legend.get_texts()[0].set_text(stage.get("reference_name", "표준정규분포"))
                         reference_curve.set_visible(visible)
                         curve_legend.set_visible(visible)
                     guide = stage.get("reference", spec.get("reference"))
@@ -837,7 +868,23 @@ def render_statistics_plot(spec, output, horizontal, duration, animate):
                     left, right = axes.get_xlim()
                     sweep = progress if movement["kind"] == "measure" else 1
                     reference.set_data([left, left+(right-left)*sweep], [guide, guide])
-                if spec["view"] == "bars":
+                if stage.get("spread_axis"):
+                    points, display = chart_frame(spec, i, phase, animate)
+                    trace.set_data(*zip(*points))
+                    spread_baseline.set_data(*zip(*stage["spread_models"][0]["points"]))
+                    spread_center.set_visible(True)
+                    spread_label.set_visible(True)
+                    label.set_text(display)
+                    for bar in bars:
+                        bar.set_height(0)
+                    observations.set_data([], [])
+                    ghost.set_data([], [])
+                    previous_label.set_text("")
+                elif spec["view"] == "bars":
+                    spread_baseline.set_data([], [])
+                    spread_center.set_visible(False)
+                    spread_label.set_visible(False)
+                    trace.set_data([], [])
                     points, display = chart_frame(spec, i, phase, animate)
                     label.set_text(display)
                     if not bars:
