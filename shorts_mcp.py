@@ -94,6 +94,8 @@ class VideoProjects:
     def list_scenes(self, project_id):
         _, project = self.project(project_id)
         passages, specs, _, edits, timeline, notes = self.prepared(project)
+        _, _, plan = repair_script(project["script"], title=project["title"])
+        passages = video.planned_display_passages(project["script"], plan)
         defaults = self.presets()
         return {"project_id": project_id, "title": project["title"],
                 "scenes": [{"scene": i+1, "topic": video.statistics_topic(spec),
